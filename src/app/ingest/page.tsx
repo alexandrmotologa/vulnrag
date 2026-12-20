@@ -181,7 +181,8 @@ export default function IngestPage() {
                 </div>
                 <div className="flex items-center justify-between gap-2 border-t border-[#27272A] pt-3">
                   <span className="font-mono-num text-[11px] text-[#71717A]">
-                    {sc.finding_count} findings · {sc.file_count} files
+                    {sc.finding_count} {sc.finding_count === 1 ? "finding" : "findings"} · {sc.file_count}{" "}
+                    {sc.file_count === 1 ? "file" : "files"}
                   </span>
                   <button
                     type="button"

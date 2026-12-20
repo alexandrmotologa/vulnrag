@@ -2,6 +2,8 @@
 
 AppSec vulnerability triage, static reachability analysis, hybrid CVE advisory RAG, and human-approved remediation diff workbench built with Python 3.12, FastAPI, LangGraph, PostgreSQL (`pgvector` + `tsvector`), and Next.js.
 
+Live demo: https://vulnrag.vercel.app
+
 ## What it does
 
 - Ingests real Trivy JSON, SARIF 2.1.0, and CycloneDX SBOM JSON payloads alongside optional `requirements.txt`, `package.json`, `Dockerfile`, Terraform HCL (`.tf`), and runtime source files.

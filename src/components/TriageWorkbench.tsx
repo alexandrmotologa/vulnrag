@@ -378,7 +378,7 @@ export function TriageWorkbench({ initialScanId }: { initialScanId?: string }) {
             {activeScan.immediate_count}
           </p>
           <p className="mt-0.5 text-[11px] text-[#A1A1AA]">
-            {activeScan.critical_reachable} critical/high reachable
+            {activeScan.critical_reachable} high/critical exposed
           </p>
         </div>
         <div className="print-surface rounded-lg border border-[#27272A] bg-[#141417] p-3.5">
