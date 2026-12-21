@@ -301,7 +301,7 @@ export function TriageWorkbench({ initialScanId }: { initialScanId?: string }) {
     return (
       <div className="flex min-h-[55vh] flex-col items-center justify-center gap-3 rounded-lg border border-[#27272A] bg-[#141417] p-8 text-sm text-[#A1A1AA]">
         <CircleNotch size={24} className="animate-spin text-[#10B981]" aria-hidden="true" />
-        <span>Loading vulnerability triage matrix...</span>
+        <h1 className="text-base font-medium text-[#FAFAFA]">Loading vulnerability triage matrix</h1>
       </div>
     );
   }
@@ -443,7 +443,7 @@ export function TriageWorkbench({ initialScanId }: { initialScanId?: string }) {
         <div className="print-surface rounded-lg border border-[#27272A] bg-[#141417] p-3.5">
           <p className="text-xs text-[#A1A1AA]">Total parsed findings</p>
           <p className="font-mono-num mt-1 text-2xl font-semibold text-[#FAFAFA]">{activeScan.total_raw}</p>
-          <p className="font-mono-num mt-0.5 text-[11px] text-[#71717A]">
+          <p className="font-mono-num mt-0.5 text-[11px] text-[#A1A1AA]">
             {activeScan.scanner_format.toUpperCase()} · {formatShortDate(activeScan.created_at)}
           </p>
         </div>
@@ -503,7 +503,7 @@ export function TriageWorkbench({ initialScanId }: { initialScanId?: string }) {
             <div className="relative">
               <MagnifyingGlass
                 size={15}
-                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#71717A]"
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#A1A1AA]"
                 aria-hidden="true"
               />
               <input
@@ -535,7 +535,7 @@ export function TriageWorkbench({ initialScanId }: { initialScanId?: string }) {
                       }`}
                     >
                       <span>{label}</span>
-                      <span className="font-mono-num text-[#71717A]">{filterCounts[bucket]}</span>
+                      <span className="font-mono-num text-[#A1A1AA]">{filterCounts[bucket]}</span>
                     </button>
                   );
                 },
@@ -575,7 +575,7 @@ export function TriageWorkbench({ initialScanId }: { initialScanId?: string }) {
 
                       <p className="mt-1 truncate text-xs font-medium text-[#D4D4D8]">
                         {f.package_name}{" "}
-                        <span className="font-mono-num text-[#71717A]">{f.installed_version}</span>
+                        <span className="font-mono-num text-[#A1A1AA]">{f.installed_version}</span>
                       </p>
 
                       <div className="mt-2 flex flex-wrap items-center gap-1.5">
@@ -649,19 +649,19 @@ export function TriageWorkbench({ initialScanId }: { initialScanId?: string }) {
 
                 <div className="flex shrink-0 flex-wrap gap-2">
                   <div className="rounded-md border border-[#27272A] bg-[#0D0D10] px-2.5 py-1.5 text-center">
-                    <p className="text-[10px] text-[#71717A]">Priority</p>
+                    <p className="text-[10px] text-[#A1A1AA]">Priority</p>
                     <p className="font-mono-num text-sm font-semibold text-[#FAFAFA]">
                       {selectedFinding.priority_score.toFixed(1)}
                     </p>
                   </div>
                   <div className="rounded-md border border-[#27272A] bg-[#0D0D10] px-2.5 py-1.5 text-center">
-                    <p className="text-[10px] text-[#71717A]">CVSS</p>
+                    <p className="text-[10px] text-[#A1A1AA]">CVSS</p>
                     <p className="font-mono-num text-sm font-semibold text-[#FAFAFA]">
                       {selectedFinding.cvss_score.toFixed(1)}
                     </p>
                   </div>
                   <div className="rounded-md border border-[#27272A] bg-[#0D0D10] px-2.5 py-1.5 text-center">
-                    <p className="text-[10px] text-[#71717A]">
+                    <p className="text-[10px] text-[#A1A1AA]">
                       EPSS{selectedFinding.epss_estimated ? "*" : ""}
                     </p>
                     <p className="font-mono-num text-sm font-semibold text-[#FAFAFA]">
@@ -669,7 +669,7 @@ export function TriageWorkbench({ initialScanId }: { initialScanId?: string }) {
                     </p>
                   </div>
                   <div className="rounded-md border border-[#27272A] bg-[#0D0D10] px-2.5 py-1.5 text-center">
-                    <p className="text-[10px] text-[#71717A]">Exposure</p>
+                    <p className="text-[10px] text-[#A1A1AA]">Exposure</p>
                     <p className="font-mono-num text-sm font-semibold text-[#FAFAFA]">
                       {selectedFinding.exposure_weight.toFixed(2)}
                     </p>
@@ -688,7 +688,7 @@ export function TriageWorkbench({ initialScanId }: { initialScanId?: string }) {
                 {selectedFinding.epss_estimated ? (
                   <span className="text-[#FCD34D]">*EPSS fallback (5%) used because advisory lacked EPSS</span>
                 ) : (
-                  <span className="text-[#71717A]">Use j/k or ↑/↓ to step through queue</span>
+                  <span className="text-[#A1A1AA]">Use j/k or ↑/↓ to step through queue</span>
                 )}
               </div>
 
@@ -715,7 +715,7 @@ export function TriageWorkbench({ initialScanId }: { initialScanId?: string }) {
                           <span className="font-mono-num text-xs text-[#38BDF8]">
                             {loc.file}:{loc.line}
                           </span>
-                          <span className="ui-chip font-mono-num text-[10px] text-[#71717A]">
+                          <span className="ui-chip font-mono-num text-[10px] text-[#A1A1AA]">
                             {loc.kind.replace(/_/g, " ")}
                           </span>
                         </div>
@@ -797,7 +797,7 @@ export function TriageWorkbench({ initialScanId }: { initialScanId?: string }) {
                 </div>
                 {selectedFinding.advisory_references.length > 0 ? (
                   <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px]">
-                    <span className="text-[#71717A]">References:</span>
+                    <span className="text-[#A1A1AA]">References:</span>
                     {selectedFinding.advisory_references
                       .filter((u) => u.startsWith("https://") || u.startsWith("http://"))
                       .slice(0, 3)
@@ -936,7 +936,7 @@ export function TriageWorkbench({ initialScanId }: { initialScanId?: string }) {
                     <span>Send Webhook</span>
                   </button>
                   {selectedFinding.approval_status !== "approved" ? (
-                    <span className="text-[11px] text-[#71717A]">
+                    <span className="text-[11px] text-[#A1A1AA]">
                       Approve finding first to enable webhook dispatch.
                     </span>
                   ) : selectedFinding.webhook_dispatched_at ? (
@@ -963,7 +963,7 @@ export function TriageWorkbench({ initialScanId }: { initialScanId?: string }) {
                         <span className="font-mono-num font-semibold text-[#FAFAFA]">{step.node}</span>
                         <span className="ml-2 text-[#A1A1AA]">{step.summary}</span>
                       </div>
-                      <span className="ui-chip font-mono-num text-[11px] text-[#71717A]">
+                      <span className="ui-chip font-mono-num text-[11px] text-[#A1A1AA]">
                         {step.duration_ms.toFixed(2)} ms
                       </span>
                     </li>

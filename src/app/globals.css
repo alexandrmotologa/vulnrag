@@ -5,10 +5,11 @@
   --surface-charcoal: #141417;
   --surface-elevated: #1c1c21;
   --border-subtle: #27272a;
-  --border-strong: #3f3f46;
+  --border-control: #71717e;
+  --border-strong: #52525b;
   --ink-primary: #fafafa;
   --ink-muted: #a1a1aa;
-  --ink-subtle: #71717a;
+  --ink-subtle: #9a9aa6;
   --crimson: #ef4444;
   --crimson-soft: rgba(239, 68, 68, 0.14);
   --amber: #f59e0b;
@@ -109,7 +110,7 @@ body {
 .ui-select {
   width: 100%;
   border-radius: 6px;
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-control);
   background: #0d0d10;
   color: var(--ink-primary);
   font-size: 0.875rem;

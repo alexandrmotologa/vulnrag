@@ -255,7 +255,7 @@ export default function AdvisoriesPage() {
           <div className="relative">
             <MagnifyingGlass
               size={15}
-              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#71717A]"
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#A1A1AA]"
               aria-hidden="true"
             />
             <input
@@ -347,7 +347,7 @@ export default function AdvisoriesPage() {
                 </div>
                 <p className="text-sm font-medium text-[#FAFAFA]">{adv.title}</p>
                 <p className="text-xs leading-relaxed text-[#A1A1AA]">{adv.summary}</p>
-                <div className="flex flex-wrap items-center gap-4 pt-1 font-mono-num text-[11px] text-[#71717A]">
+                <div className="flex flex-wrap items-center gap-4 pt-1 font-mono-num text-[11px] text-[#A1A1AA]">
                   <span>CVSS {adv.cvss_score.toFixed(1)}</span>
                   <span>EPSS {(adv.epss_score * 100).toFixed(0)}%</span>
                   <span>Fixed: {adv.fixed_version || "unfixed"}</span>
@@ -379,12 +379,12 @@ export default function AdvisoriesPage() {
                     <span className="font-mono-num text-[10px] font-medium text-[#6EE7B7]">
                       {entry.event_type}
                     </span>
-                    <span className="font-mono-num text-[10px] text-[#71717A]">
+                    <span className="font-mono-num text-[10px] text-[#A1A1AA]">
                       {formatShortDate(entry.created_at)}
                     </span>
                   </div>
                   <p className="mt-1 text-[#D4D4D8]">{entry.summary}</p>
-                  <p className="mt-0.5 text-[10px] text-[#71717A]">Actor: {entry.actor}</p>
+                  <p className="mt-0.5 text-[10px] text-[#A1A1AA]">Actor: {entry.actor}</p>
                 </li>
               ))}
             </ul>

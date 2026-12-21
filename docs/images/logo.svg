@@ -1,0 +1,139 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <clipPath id="squircle-clip">
+      <rect x="24" y="24" width="976" height="976" rx="220" />
+    </clipPath>
+    <linearGradient id="emerald-horn" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#6ee7b7"/>
+      <stop offset="45%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#047857"/>
+    </linearGradient>
+    <linearGradient id="emerald-horn-dark" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#065f46"/>
+    </linearGradient>
+    <linearGradient id="optic-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#6ee7b7"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <linearGradient id="hex-accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <filter id="soft-shadow" x="-10%" y="-10%" width="120%" height="120%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#09090b" flood-opacity="0.14" />
+    </filter>
+  </defs>
+
+  <!-- Clean white squircle container -->
+  <rect x="24" y="24" width="976" height="976" rx="220" fill="#ffffff" stroke="#e2e8f0" stroke-width="6" />
+
+  <g clip-path="url(#squircle-clip)">
+    <g transform="translate(512, 514)" filter="url(#soft-shadow)">
+
+      <!-- Hexagonal gateway frame -->
+      <polygon points="0,-396 343,-198 343,198 0,396 -343,198 -343,-198"
+               fill="none" stroke="#0f172a" stroke-width="38" stroke-linejoin="round" />
+      <polygon points="0,-358 310,-179 310,179 0,358 -310,179 -310,-179"
+               fill="none" stroke="url(#hex-accent)" stroke-width="4" opacity="0.45" stroke-dasharray="16,12" />
+
+      <!-- Armored Rhino frontal silhouette (100% watertight solid base) -->
+      <path d="
+        M 0,-214
+        L 78,-192
+        L 150,-226
+        L 198,-196
+        L 184,-130
+        L 246,-76
+        L 264,12
+        L 234,114
+        L 174,174
+        L 118,224
+        L 56,236
+        L -56,236
+        L -118,224
+        L -174,174
+        L -234,114
+        L -264,12
+        L -246,-76
+        L -184,-130
+        L -198,-196
+        L -150,-226
+        L -78,-192
+        Z
+      " fill="#09090b" />
+
+      <!-- Lateral armored ears (compact, tucked cleanly inside hex) -->
+      <polygon points="-108,-182 -152,-224 -196,-194 -182,-128 -144,-146" fill="#1e293b" />
+      <polygon points="-126,-176 -156,-208 -182,-186 -170,-138 -146,-148" fill="#334155" />
+      <polygon points="108,-182 152,-224 196,-194 182,-128 144,-146" fill="#0f172a" />
+      <polygon points="126,-176 156,-208 182,-186 170,-138 146,-148" fill="#1e293b" />
+
+      <!-- Heavy shoulder & neck armor collar -->
+      <polygon points="-246,-76 -184,-130 -116,-110 -158,-28 -264,12" fill="#1e293b" />
+      <polygon points="246,-76 184,-130 116,-110 158,-28 264,12" fill="#0f172a" />
+
+      <!-- Broad flat forehead crown -->
+      <polygon points="0,-212 -108,-182 -144,-146 -116,-110 0,-124" fill="#334155" />
+      <polygon points="0,-212 108,-182 144,-146 116,-110 0,-124" fill="#1e293b" />
+
+      <!-- Deep temple / cheek armor plates -->
+      <polygon points="-264,12 -158,-28 -134,58 -174,174 -234,114" fill="#0f172a" />
+      <polygon points="264,12 158,-28 134,58 174,174 234,114" fill="#111827" />
+
+      <!-- Heavy sculpted brow overhang -->
+      <polygon points="0,-124 -116,-110 -158,-28 -86,-22 0,-56" fill="#475569" />
+      <polygon points="0,-124 116,-110 158,-28 86,-22 0,-56" fill="#334155" />
+
+      <!-- Upper cheek planes under eyes -->
+      <polygon points="-158,-28 -86,-22 -96,68 -134,58" fill="#1e293b" />
+      <polygon points="158,-28 86,-22 96,68 134,58" fill="#0f172a" />
+
+      <!-- Lower broad square jaw (classic flat rhino muzzle, no beak!) -->
+      <polygon points="-174,174 -134,58 -96,68 -118,224" fill="#1e293b" />
+      <polygon points="174,174 134,58 96,68 118,224" fill="#0f172a" />
+
+      <polygon points="-118,224 -96,68 0,94 0,236 -56,236" fill="#334155" />
+      <polygon points="118,224 96,68 0,94 0,236 56,236" fill="#1e293b" />
+
+      <!-- Heavy upper lip / muzzle pad (broad horizontal plate) -->
+      <polygon points="-104,132 -78,108 0,118 0,188 -74,196 -110,166" fill="#64748b" />
+      <polygon points="104,132 78,108 0,118 0,188 74,196 110,166" fill="#475569" />
+
+      <!-- Square armored chin bar -->
+      <polygon points="-74,196 0,188 0,236 -56,236" fill="#475569" />
+      <polygon points="74,196 0,188 0,236 56,236" fill="#334155" />
+
+      <!-- Wide-set sculpted nostrils -->
+      <polygon points="-86,144 -52,140 -48,162 -78,166" fill="#09090b" />
+      <polygon points="86,144 52,140 48,162 78,166" fill="#09090b" />
+
+      <!-- Fierce canted almond sentinel eyes -->
+      <polygon points="-154,-6 -108,-26 -80,-6 -118,16" fill="#09090b" />
+      <polygon points="-144,-6 -108,-20 -88,-6 -118,10" fill="url(#optic-grad)" />
+      <polygon points="-118,-10 -110,-12 -112,6 -120,2" fill="#09090b" />
+
+      <polygon points="154,-6 108,-26 80,-6 118,16" fill="#09090b" />
+      <polygon points="144,-6 108,-20 88,-6 118,10" fill="url(#optic-grad)" />
+      <polygon points="118,-10 110,-12 112,6 120,2" fill="#09090b" />
+
+      <!-- Secondary small rear horn knob -->
+      <polygon points="0,-102 -28,-48 0,-56" fill="#64748b" />
+      <polygon points="0,-102 28,-48 0,-56" fill="#475569" />
+
+      <!-- Signature central rhino nasal horn (anchored on snout bridge, sweeping up) -->
+      <path d="M 0,-268 L 58,92 L 0,136 L -58,92 Z" fill="#064e3b" />
+      <polygon points="0,-268 -58,92 0,118" fill="url(#emerald-horn)" />
+      <polygon points="0,-268 58,92 0,118" fill="url(#emerald-horn-dark)" />
+      <polygon points="-58,92 0,118 0,142 -42,126" fill="#047857" />
+      <polygon points="58,92 0,118 0,142 42,126" fill="#064e3b" />
+      <polygon points="0,-268 -18,74 0,118" fill="#a7f3d0" opacity="0.45" />
+
+      <!-- Crisp geometric seam accents -->
+      <line x1="-116" y1="-110" x2="-158" y2="-28" stroke="#38bdf8" stroke-width="2" opacity="0.55" />
+      <line x1="116" y1="-110" x2="158" y2="-28" stroke="#38bdf8" stroke-width="2" opacity="0.55" />
+      <line x1="-58" y1="92" x2="-42" y2="126" stroke="#6ee7b7" stroke-width="2" opacity="0.5" />
+      <line x1="58" y1="92" x2="42" y2="126" stroke="#6ee7b7" stroke-width="2" opacity="0.4" />
+    </g>
+  </g>
+</svg>

@@ -180,7 +180,7 @@ export default function IngestPage() {
                   <p className="text-xs leading-relaxed text-[#A1A1AA]">{sc.description}</p>
                 </div>
                 <div className="flex items-center justify-between gap-2 border-t border-[#27272A] pt-3">
-                  <span className="font-mono-num text-[11px] text-[#71717A]">
+                  <span className="font-mono-num text-[11px] text-[#A1A1AA]">
                     {sc.finding_count} {sc.finding_count === 1 ? "finding" : "findings"} · {sc.file_count}{" "}
                     {sc.file_count === 1 ? "file" : "files"}
                   </span>
@@ -195,7 +195,10 @@ export default function IngestPage() {
                     ) : (
                       <Play size={13} weight="fill" aria-hidden="true" />
                     )}
-                    <span>{busyKey === sc.key ? "Running..." : "Run Triage"}</span>
+                    <span>
+                      {busyKey === sc.key ? "Running..." : "Run Triage"}
+                      <span className="sr-only"> for {sc.name}</span>
+                    </span>
                   </button>
                 </div>
               </div>
