@@ -8,6 +8,7 @@ import { formatShortDate, severityClasses } from "@/lib/format";
 
 export default function AdvisoriesPage() {
   const [query, setQuery] = useState("");
+  const [appliedQuery, setAppliedQuery] = useState("");
   const [ecosystem, setEcosystem] = useState("");
   const [results, setResults] = useState<AdvisorySearchResult[]>([]);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
@@ -36,6 +37,7 @@ export default function AdvisoriesPage() {
         api.listAudit(30),
       ]);
       setResults(advs);
+      setAppliedQuery(qVal.trim());
       setAudit(logs);
     } catch (err) {
       setNotice({ kind: "err", text: err instanceof Error ? err.message : "Failed to load advisories." });
@@ -328,7 +330,7 @@ export default function AdvisoriesPage() {
                     ) : null}
                   </div>
                   <div className="flex items-center gap-2">
-                    {query.trim() ? (
+                    {appliedQuery ? (
                       <span className="ui-chip rounded border border-[#27272A] bg-[#0D0D10] px-2 py-0.5 font-mono-num text-[10px] text-[#A1A1AA]">
                         vec {adv.vector_score.toFixed(2)} · lex {adv.lexical_score.toFixed(2)} · rrf {adv.rrf_score.toFixed(4)}
                       </span>

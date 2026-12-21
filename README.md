@@ -1,17 +1,42 @@
-# vulnrag
+<p align="center">
+  <img src="docs/images/logo.png?raw=true" alt="vulnrag Armored Rhino Logo" width="130" style="border-radius: 24px;" />
+</p>
 
-AppSec vulnerability triage, static reachability analysis, hybrid CVE advisory RAG, and human-approved remediation diff workbench built with Python 3.12, FastAPI, LangGraph, PostgreSQL (`pgvector` + `tsvector`), and Next.js.
+<h1 align="center">vulnrag</h1>
 
-Live demo: https://vulnrag.vercel.app
+<p align="center">
+  AppSec vulnerability triage, static reachability analysis, hybrid CVE advisory RAG, and human-approved remediation diff workbench built with Python 3.12, FastAPI, LangGraph, PostgreSQL (<code>pgvector</code> + <code>tsvector</code>), and Next.js.
+</p>
+
+<p align="center">
+  <a href="https://vulnrag.vercel.app"><strong>Live Demo</strong></a> |
+  <a href="docs/ARCHITECTURE.md">Architecture</a> |
+  <a href="docs/REACHABILITY_SCORING.md">Scoring Formula</a> |
+  <a href="docs/supabase_schema.sql">PostgreSQL Schema</a>
+</p>
+
+## Demo
+
+![vulnrag live demo](docs/images/vulnrag_demo.gif)
+
+## Screenshots
+
+| Triage Matrix (`/`) | Ingest Studio (`/ingest`) |
+| --- | --- |
+| ![Triage matrix desktop view](docs/images/vulnrag_triage_desktop.png) | ![Ingest studio desktop view](docs/images/vulnrag_ingest_desktop.png) |
+
+| CVE Knowledge Base (`/advisories`) | Mobile Triage (`375px`) |
+| --- | --- |
+| ![CVE hybrid search and audit ledger](docs/images/vulnrag_advisories_desktop.png) | ![Mobile triage view](docs/images/vulnrag_mobile.png) |
 
 ## What it does
 
-- Ingests real Trivy JSON, SARIF 2.1.0, and CycloneDX SBOM JSON payloads alongside optional `requirements.txt`, `package.json`, `Dockerfile`, Terraform HCL (`.tf`), and runtime source files.
-- Scores exploitability priority by combining CVSS, normalized EPSS, and static exposure weights (runtime import AST scan, dev-only scope detection, Dockerfile `FROM`/`EXPOSE` checks, and Terraform public ingress checks).
-- Retrieves CVE/GHSA/OSV advisories via hybrid `pgvector` HNSW cosine search and `tsvector` GIN full-text search merged with Reciprocal Rank Fusion (RRF, `k = 60`).
-- Runs a deterministic LangGraph state pipeline (`ingest -> reachability_check -> cve_rag_lookup -> patch_synthesizer -> security_gate`) with per-finding execution traces.
-- Generates unified diffs grounded in verified fixed versions using PEP 440 and SemVer comparison. Never fabricates missing package versions.
-- Enforces a human security sign-off gate (`reviewer_name` plus explicit review confirmation) before patch approval, PR bundle export, or optional anti-SSRF HMAC-SHA256 webhook delivery.
+- Ingests real Trivy JSON, SARIF 2.1.0, and CycloneDX SBOM JSON payloads alongside optional `requirements.txt`, `package.json`, `Dockerfile`, Terraform HCL (`.tf`), `go.mod`, and runtime source files.
+- Scores exploitability priority by combining CVSS, normalized EPSS, and static exposure weights (runtime import AST scan checked before dev-only suppression, `Dockerfile` `FROM`/`EXPOSE` checks, and resource-scoped Terraform ingress checks).
+- Separates exact CVE matches from read-only related advisories via hybrid `pgvector` HNSW cosine search and `tsvector` GIN full-text search merged with Reciprocal Rank Fusion (RRF, `k = 60`). Only exact CVE matches inherit `fixed_version`, `epss_score`, and breaking-change notes.
+- Runs a deterministic LangGraph state pipeline (`ingest -> cve_rag_lookup -> reachability_check -> patch_synthesizer -> security_gate`) with per-finding execution traces and an always-visible rationale block (deterministic fallback offline, or optional Gemini synthesis with strict Pydantic validation).
+- Generates unified diffs grounded in verified fixed versions using branch-aware PEP 440 and SemVer comparison. Marks missing manifests and Terraform CIDR placeholders explicitly as `patch_verified: false` for manual review.
+- Enforces a human security sign-off gate (`reviewer_name` plus explicit review confirmation, with `manual_risk_acceptance` logged for unverified patches) before patch approval, PR bundle export, or DNS-pinned anti-SSRF HMAC-SHA256 webhook delivery.
 - Persists to isolated `vulnrag_*` PostgreSQL tables with fail-closed Row-Level Security, or falls back cleanly to local SQLite WAL when offline.
 
 ## Ecosystem positioning (0% overlap)
@@ -83,9 +108,8 @@ npm run build
 
 - Static analysis only: uploaded manifests and code snippets are never executed.
 - Payload caps: 2 MB request limit, 500 findings per scan, and 100 files per manifest bundle.
-- Outbound webhooks enforce `https://`, block loopback/private/link-local/metadata IP addresses after DNS resolution, disable redirects, and sign bodies with `X-VulnRAG-Signature: sha256=<hex>`.
+- Outbound webhooks enforce `https://`, pin DNS resolution to prevent rebinding (TOCTOU), restrict ports to `443`/`8443`, block loopback/private/link-local/metadata IP addresses, disable redirects, and sign bodies with `X-VulnRAG-Signature: sha256=<hex>`.
 - CSV exports escape spreadsheet formula prefixes (`=`, `+`, `-`, `@`, `\t`, `\r`).
-- Visual branding assets and live demo captures are deferred to the final release stage.
 
 ## License
 

@@ -54,7 +54,6 @@ export function DiffViewer({ diff, targetFile, verified }: DiffViewerProps) {
           type="button"
           onClick={handleCopy}
           className="ui-btn !min-h-[28px] !px-2.5 !text-xs"
-          aria-label="Copy unified patch diff"
         >
           {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
           <span>{copied ? "Copied" : "Copy diff"}</span>
