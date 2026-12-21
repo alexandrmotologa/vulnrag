@@ -23,7 +23,7 @@ from vulnrag.config import (
     load_settings,
     normalize_workspace_id,
 )
-from vulnrag.embeddings import embed_text
+from vulnrag.embeddings import embed_text, extract_boost_terms
 from vulnrag.graph import build_triage_graph
 from vulnrag.models import (
     AdvisoryRecord,
@@ -79,8 +79,18 @@ def _safe_csv_cell(value: Any) -> str:
 
 
 def _client_rl_bucket(request: Request, action: str) -> str:
-    fwd = request.headers.get("x-forwarded-for", "")
-    ip = fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else "unknown")
+    # Prefer trusted single-value proxy headers; fall back to rightmost forwarded IP.
+    real_ip = request.headers.get("x-real-ip", "").strip()
+    vercel_fwd = request.headers.get("x-vercel-forwarded-for", "").strip()
+    fwd = request.headers.get("x-forwarded-for", "").strip()
+    if real_ip:
+        ip = real_ip
+    elif vercel_fwd:
+        ip = vercel_fwd.split(",")[0].strip()
+    elif fwd:
+        ip = fwd.split(",")[-1].strip()
+    else:
+        ip = request.client.host if request.client else "unknown"
     digest = hashlib.sha256(f"{settings.ip_salt}:{ip}:{action}".encode()).hexdigest()[:24]
     return f"rl:{action}:{digest}"
 
@@ -331,14 +341,22 @@ def review_finding(
     )
     if not updated:
         raise HTTPException(status_code=404, detail="Finding not found.")
+    manual_acceptance = req.decision == "approved" and not updated.patch_verified
     store.log_audit(
         workspace_id,
         event_type=f"finding.{req.decision}",
         actor=req.reviewer_name,
         scan_id=updated.scan_id,
         finding_id=updated.id,
-        summary=f"{req.reviewer_name} marked {updated.cve_id} ({updated.package_name}) as {req.decision}.",
-        details={"note": req.note, "patch_verified": updated.patch_verified},
+        summary=(
+            f"{req.reviewer_name} marked {updated.cve_id} ({updated.package_name}) as {req.decision}"
+            + (" (manual review; unverified automated diff)." if manual_acceptance else ".")
+        ),
+        details={
+            "note": req.note,
+            "patch_verified": updated.patch_verified,
+            "manual_risk_acceptance": manual_acceptance,
+        },
     )
     return updated
 
@@ -543,7 +561,8 @@ def search_advisories(
     if not clean_q:
         rows = store.list_advisories(workspace_id, ecosystem=eco, limit=limit)
         return [AdvisorySearchResult(**r.model_dump()) for r in rows]
-    vec = embed_text(clean_q, boost_terms=[clean_q.lower()])
+    boost_terms = extract_boost_terms(clean_q)
+    vec = embed_text(clean_q, boost_terms=boost_terms)
     return store.search_advisories(workspace_id, clean_q, vec, ecosystem=eco, limit=limit)
 
 

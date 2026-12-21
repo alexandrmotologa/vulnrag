@@ -245,6 +245,12 @@ class SQLiteStore:
               triage_bucket TEXT NOT NULL,
               evidence_locations TEXT NOT NULL,
               advisory_id TEXT,
+              matched_advisory_cve TEXT NOT NULL DEFAULT '',
+              advisory_match_type TEXT NOT NULL DEFAULT 'none',
+              advisory_vector_score REAL NOT NULL DEFAULT 0.0,
+              advisory_lexical_score REAL NOT NULL DEFAULT 0.0,
+              advisory_rrf_score REAL NOT NULL DEFAULT 0.0,
+              advisory_references TEXT NOT NULL DEFAULT '[]',
               advisory_title TEXT NOT NULL,
               advisory_summary TEXT NOT NULL,
               breaking_notes TEXT NOT NULL,
@@ -280,6 +286,20 @@ class SQLiteStore:
             );
             """
         )
+        self._conn.commit()
+        existing_cols = {
+            r["name"] for r in self._conn.execute("PRAGMA table_info(vulnrag_findings)").fetchall()
+        }
+        for col_name, col_def in (
+            ("matched_advisory_cve", "TEXT NOT NULL DEFAULT ''"),
+            ("advisory_match_type", "TEXT NOT NULL DEFAULT 'none'"),
+            ("advisory_vector_score", "REAL NOT NULL DEFAULT 0.0"),
+            ("advisory_lexical_score", "REAL NOT NULL DEFAULT 0.0"),
+            ("advisory_rrf_score", "REAL NOT NULL DEFAULT 0.0"),
+            ("advisory_references", "TEXT NOT NULL DEFAULT '[]'"),
+        ):
+            if col_name not in existing_cols:
+                self._conn.execute(f"ALTER TABLE vulnrag_findings ADD COLUMN {col_name} {col_def}")
         self._conn.commit()
 
     def ensure_workspace(self, workspace_id: str) -> bool:
@@ -521,6 +541,12 @@ class SQLiteStore:
             triage_bucket=row["triage_bucket"],
             evidence_locations=[EvidenceLocation(**e) for e in json.loads(row["evidence_locations"] or "[]")],
             advisory_id=row["advisory_id"],
+            matched_advisory_cve=row["matched_advisory_cve"] or "",
+            advisory_match_type=row["advisory_match_type"] or "none",
+            advisory_vector_score=float(row["advisory_vector_score"] or 0.0),
+            advisory_lexical_score=float(row["advisory_lexical_score"] or 0.0),
+            advisory_rrf_score=float(row["advisory_rrf_score"] or 0.0),
+            advisory_references=json.loads(row["advisory_references"] or "[]"),
             advisory_title=row["advisory_title"],
             advisory_summary=row["advisory_summary"],
             breaking_notes=row["breaking_notes"],
@@ -590,11 +616,13 @@ class SQLiteStore:
                       installed_version, fixed_version, cvss_score, epss_score, epss_estimated,
                       severity, scope, exposure_weight, reachability_status, reachability_reason,
                       priority_score, triage_bucket, evidence_locations, advisory_id,
+                      matched_advisory_cve, advisory_match_type, advisory_vector_score,
+                      advisory_lexical_score, advisory_rrf_score, advisory_references,
                       advisory_title, advisory_summary, breaking_notes, migration_notes,
                       llm_rationale, rationale_source, patch_diff, patch_target_file,
                       patch_verified, approval_status, approved_by, approval_note,
                       reviewed_at, webhook_dispatched_at, trace_json, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         f.id,
@@ -617,6 +645,12 @@ class SQLiteStore:
                         f.triage_bucket,
                         json.dumps([e.model_dump() for e in f.evidence_locations]),
                         f.advisory_id,
+                        f.matched_advisory_cve,
+                        f.advisory_match_type,
+                        f.advisory_vector_score,
+                        f.advisory_lexical_score,
+                        f.advisory_rrf_score,
+                        json.dumps(f.advisory_references),
                         f.advisory_title,
                         f.advisory_summary,
                         f.breaking_notes,
@@ -1087,6 +1121,12 @@ class SupabaseStore:
             triage_bucket=r["triage_bucket"],
             evidence_locations=[EvidenceLocation(**e) for e in (r.get("evidence_locations") or [])],
             advisory_id=r.get("advisory_id"),
+            matched_advisory_cve=r.get("matched_advisory_cve") or "",
+            advisory_match_type=r.get("advisory_match_type") or "none",
+            advisory_vector_score=float(r.get("advisory_vector_score") or 0.0),
+            advisory_lexical_score=float(r.get("advisory_lexical_score") or 0.0),
+            advisory_rrf_score=float(r.get("advisory_rrf_score") or 0.0),
+            advisory_references=list(r.get("advisory_references") or []),
             advisory_title=r.get("advisory_title") or "",
             advisory_summary=r.get("advisory_summary") or "",
             breaking_notes=r.get("breaking_notes") or "",
@@ -1163,6 +1203,12 @@ class SupabaseStore:
                         "triage_bucket": f.triage_bucket,
                         "evidence_locations": [e.model_dump() for e in f.evidence_locations],
                         "advisory_id": f.advisory_id,
+                        "matched_advisory_cve": f.matched_advisory_cve,
+                        "advisory_match_type": f.advisory_match_type,
+                        "advisory_vector_score": f.advisory_vector_score,
+                        "advisory_lexical_score": f.advisory_lexical_score,
+                        "advisory_rrf_score": f.advisory_rrf_score,
+                        "advisory_references": f.advisory_references,
                         "advisory_title": f.advisory_title,
                         "advisory_summary": f.advisory_summary,
                         "breaking_notes": f.breaking_notes,

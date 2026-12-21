@@ -1,6 +1,7 @@
 export type TriageBucket = "immediate_patch" | "scheduled_upgrade" | "suppressed_noise";
 export type ApprovalStatus = "pending" | "approved" | "deferred";
 export type SeverityLevel = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "UNKNOWN";
+export type AdvisoryMatchType = "exact" | "related" | "none";
 
 export interface EvidenceLocation {
   file: string;
@@ -36,6 +37,12 @@ export interface FindingRecord {
   triage_bucket: TriageBucket;
   evidence_locations: EvidenceLocation[];
   advisory_id: string | null;
+  matched_advisory_cve: string;
+  advisory_match_type: AdvisoryMatchType;
+  advisory_vector_score: number;
+  advisory_lexical_score: number;
+  advisory_rrf_score: number;
+  advisory_references: string[];
   advisory_title: string;
   advisory_summary: string;
   breaking_notes: string;

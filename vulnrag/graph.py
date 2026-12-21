@@ -9,8 +9,8 @@ from langgraph.graph import END, START, StateGraph
 
 from vulnrag.config import Settings
 from vulnrag.llm import generate_rationale
-from vulnrag.models import AdvisorySearchResult, FindingRecord, RawFinding, TraceStep
-from vulnrag.parsers import WorkspaceCodeContext
+from vulnrag.models import AdvisoryMatchType, AdvisorySearchResult, FindingRecord, RawFinding, TraceStep
+from vulnrag.parsers import WorkspaceCodeContext, select_target_fixed_version
 from vulnrag.patcher import PatchResult, synthesize_patch
 from vulnrag.rag import AdvisorySearchBackend, find_best_advisory_for_finding
 from vulnrag.reachability import ReachabilityResult, evaluate_reachability
@@ -24,6 +24,7 @@ class TriageState(TypedDict, total=False):
     files: dict[str, str]
     code_ctx: WorkspaceCodeContext
     advisory: AdvisorySearchResult | None
+    advisory_match_type: AdvisoryMatchType
     effective_fixed_version: str
     reachability: ReachabilityResult
     patch: PatchResult
@@ -53,15 +54,25 @@ def build_triage_graph(backend: AdvisorySearchBackend, settings: Settings) -> An
     def rag_lookup_node(state: TriageState) -> dict[str, Any]:
         t0 = time.perf_counter()
         raw = state["raw"]
-        advisory = find_best_advisory_for_finding(backend, state["workspace_id"], raw)
-        effective_fixed = raw.fixed_version or (advisory.fixed_version if advisory else "")
+        match = find_best_advisory_for_finding(backend, state["workspace_id"], raw)
+        advisory = match.advisory
+        match_type = match.match_type
+        # Only inherit fixed_version from exact CVE matches to prevent cross-CVE contamination.
+        raw_fixed = raw.fixed_version or (advisory.fixed_version if advisory and match_type == "exact" else "")
+        effective_fixed = select_target_fixed_version(raw.installed_version, raw_fixed) if not raw.is_misconfig else raw_fixed
         trace = list(state.get("trace") or [])
-        if advisory:
+        if advisory and match_type == "exact":
             summary = (
-                f"Matched {advisory.cve_id} via hybrid RRF "
+                f"Exact CVE match {advisory.cve_id} via hybrid RRF "
                 f"(vec={advisory.vector_score:.3f}, lex={advisory.lexical_score:.3f}, rrf={advisory.rrf_score:.4f})."
             )
             status = "ok"
+        elif advisory and match_type == "related":
+            summary = (
+                f"No exact match for {raw.cve_id}; linked related advisory {advisory.cve_id} as read-only context "
+                f"(vec={advisory.vector_score:.3f}, lex={advisory.lexical_score:.3f}, rrf={advisory.rrf_score:.4f}; fix/EPSS not inherited)."
+            )
+            status = "warn"
         else:
             summary = "No local advisory corpus match; proceeding with scanner metadata only."
             status = "warn"
@@ -75,6 +86,7 @@ def build_triage_graph(backend: AdvisorySearchBackend, settings: Settings) -> An
         )
         return {
             "advisory": advisory,
+            "advisory_match_type": match_type,
             "effective_fixed_version": effective_fixed,
             "trace": trace,
         }
@@ -83,11 +95,12 @@ def build_triage_graph(backend: AdvisorySearchBackend, settings: Settings) -> An
         t0 = time.perf_counter()
         raw = state["raw"]
         advisory = state.get("advisory")
+        match_type = state.get("advisory_match_type", "none")
         reach = evaluate_reachability(
             raw,
             state["code_ctx"],
             effective_fixed_version=state.get("effective_fixed_version", ""),
-            advisory_epss=advisory.epss_score if advisory else None,
+            advisory_epss=advisory.epss_score if advisory and match_type == "exact" else None,
         )
         trace = list(state.get("trace") or [])
         trace.append(
@@ -95,7 +108,7 @@ def build_triage_graph(backend: AdvisorySearchBackend, settings: Settings) -> An
                 node="reachability_check",
                 status="ok",
                 summary=(
-                    f"{reach.reachability_status} (weight={reach.exposure_weight:.2f}, "
+                    f"{reach.reachability_status} (scope={reach.scope}, weight={reach.exposure_weight:.2f}, "
                     f"score={reach.priority_score:.1f}, bucket={reach.triage_bucket})."
                 ),
                 duration_ms=round((time.perf_counter() - t0) * 1000, 2),
@@ -108,6 +121,8 @@ def build_triage_graph(backend: AdvisorySearchBackend, settings: Settings) -> An
         raw = state["raw"]
         reach = state["reachability"]
         advisory = state.get("advisory")
+        match_type = state.get("advisory_match_type", "none")
+        exact_adv = advisory if advisory and match_type == "exact" else None
         fixed = state.get("effective_fixed_version", "")
 
         if reach.reachability_status == "already_fixed":
@@ -120,7 +135,7 @@ def build_triage_graph(backend: AdvisorySearchBackend, settings: Settings) -> An
         else:
             patch = synthesize_patch(raw, state["files"], effective_fixed_version=fixed)
 
-        rationale, source = generate_rationale(settings, raw, reach, advisory, fixed, patch.patch_verified)
+        rationale, source = generate_rationale(settings, raw, reach, exact_adv, fixed, patch.patch_verified)
         trace = list(state.get("trace") or [])
         status = "ok" if patch.patch_verified else "warn"
         trace.append(
@@ -143,6 +158,8 @@ def build_triage_graph(backend: AdvisorySearchBackend, settings: Settings) -> An
         raw = state["raw"]
         reach = state["reachability"]
         advisory = state.get("advisory")
+        match_type = state.get("advisory_match_type", "none")
+        exact_adv = advisory if advisory and match_type == "exact" else None
         patch = state["patch"]
         fixed = state.get("effective_fixed_version", "")
         trace = list(state.get("trace") or [])
@@ -154,6 +171,7 @@ def build_triage_graph(backend: AdvisorySearchBackend, settings: Settings) -> An
                 duration_ms=round((time.perf_counter() - t0) * 1000, 2),
             )
         )
+        refs = exact_adv.references if exact_adv else (advisory.references if advisory else raw.references)
         record = FindingRecord(
             id=state["finding_id"],
             scan_id=state["scan_id"],
@@ -174,10 +192,16 @@ def build_triage_graph(backend: AdvisorySearchBackend, settings: Settings) -> An
             triage_bucket=reach.triage_bucket,
             evidence_locations=reach.evidence_locations,
             advisory_id=advisory.id if advisory else None,
-            advisory_title=advisory.title if advisory else raw.title,
-            advisory_summary=advisory.summary if advisory else raw.description,
-            breaking_notes=advisory.breaking_notes if advisory else "",
-            migration_notes=advisory.migration_steps if advisory else "",
+            matched_advisory_cve=advisory.cve_id if advisory else "",
+            advisory_match_type=match_type,
+            advisory_vector_score=advisory.vector_score if advisory else 0.0,
+            advisory_lexical_score=advisory.lexical_score if advisory else 0.0,
+            advisory_rrf_score=advisory.rrf_score if advisory else 0.0,
+            advisory_references=list(refs or [])[:8],
+            advisory_title=exact_adv.title if exact_adv else raw.title,
+            advisory_summary=exact_adv.summary if exact_adv else raw.description,
+            breaking_notes=exact_adv.breaking_notes if exact_adv else "",
+            migration_notes=exact_adv.migration_steps if exact_adv else "",
             llm_rationale=state["rationale"],
             rationale_source="gemini" if state["rationale_source"] == "gemini" else "deterministic",
             patch_diff=patch.patch_diff,

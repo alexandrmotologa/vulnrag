@@ -225,8 +225,69 @@ def test_terraform_scenario_and_audit_log() -> None:
     findings = res.json()["findings"]
     sg = next(f for f in findings if f["cve_id"] == "AVD-AWS-0107")
     assert sg["scope"] == "iac_public"
-    assert sg["patch_verified"] is True
+    assert sg["patch_verified"] is False
+    assert "# TODO:" in sg["patch_diff"]
+
+    # Approving an unverified patch records manual_risk_acceptance in the audit log
+    rev = client.post(
+        f"/api/findings/{sg['id']}/review",
+        json={
+            "decision": "approved",
+            "reviewer_name": "Elena AppSec",
+            "confirm_patch_review": True,
+            "note": "Will replace placeholder CIDR with corporate VPN range.",
+        },
+        headers=headers,
+    )
+    assert rev.status_code == 200
 
     audit = client.get("/api/audit", headers=headers)
     assert audit.status_code == 200
     assert any(e["event_type"] == "scan.ingested" for e in audit.json())
+    approved_event = next(e for e in audit.json() if e["event_type"] == "finding.approved")
+    assert approved_event["details"]["manual_risk_acceptance"] is True
+
+
+def test_unknown_cve_never_inherits_fix_or_epss_from_related_advisory() -> None:
+    client = _make_client()
+    headers = {"X-VulnRAG-Workspace-Id": "rag-safety-ws"}
+    trivy = json.dumps(
+        {
+            "SchemaVersion": 2,
+            "Results": [
+                {
+                    "Target": "requirements.txt",
+                    "Type": "pip",
+                    "Vulnerabilities": [
+                        {
+                            "VulnerabilityID": "CVE-2025-99999",
+                            "PkgName": "starlette",
+                            "InstalledVersion": "0.41.0",
+                            "FixedVersion": "",
+                            "Severity": "HIGH",
+                            "Title": "Hypothetical Starlette edge bug",
+                        }
+                    ],
+                }
+            ],
+        }
+    )
+    res = client.post(
+        "/api/scans/ingest",
+        json={
+            "project_name": "RAG Isolation Check",
+            "scanner_format": "trivy",
+            "scanner_payload": trivy,
+            "files": {"requirements.txt": "starlette==0.41.0\n"},
+        },
+        headers=headers,
+    )
+    assert res.status_code == 201
+    fnd = res.json()["findings"][0]
+    assert fnd["advisory_match_type"] == "related"
+    assert fnd["matched_advisory_cve"] == "CVE-2024-47874"
+    # Must NOT inherit 0.40.0 or EPSS 0.68 from CVE-2024-47874
+    assert fnd["fixed_version"] == ""
+    assert fnd["reachability_status"] != "already_fixed"
+    assert fnd["epss_estimated"] is True
+    assert fnd["epss_score"] == 0.05

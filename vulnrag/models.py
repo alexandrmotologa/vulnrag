@@ -19,6 +19,7 @@ ReachabilityStatus = Literal[
     "unreachable_unreferenced",
     "already_fixed",
 ]
+AdvisoryMatchType = Literal["exact", "related", "none"]
 
 
 class EvidenceLocation(BaseModel):
@@ -138,6 +139,12 @@ class FindingRecord(BaseModel):
     triage_bucket: TriageBucket
     evidence_locations: list[EvidenceLocation] = Field(default_factory=list)
     advisory_id: str | None = None
+    matched_advisory_cve: str = ""
+    advisory_match_type: AdvisoryMatchType = "none"
+    advisory_vector_score: float = 0.0
+    advisory_lexical_score: float = 0.0
+    advisory_rrf_score: float = 0.0
+    advisory_references: list[str] = Field(default_factory=list)
     advisory_title: str = ""
     advisory_summary: str = ""
     breaking_notes: str = ""

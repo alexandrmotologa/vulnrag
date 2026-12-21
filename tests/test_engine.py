@@ -6,18 +6,19 @@ import json
 
 import pytest
 
-from vulnrag.embeddings import cosine_similarity, embed_text, format_pgvector
+from vulnrag.embeddings import cosine_similarity, embed_text, extract_boost_terms, format_pgvector
 from vulnrag.models import RawFinding
 from vulnrag.parsers import (
     build_code_context,
     compare_versions,
     normalize_package_name,
     parse_scanner_payload,
+    select_target_fixed_version,
 )
 from vulnrag.patcher import synthesize_patch
 from vulnrag.reachability import compute_priority_score, evaluate_reachability
 from vulnrag.seed import SCENARIOS
-from vulnrag.webhook import sign_payload, validate_webhook_url
+from vulnrag.webhook import resolve_and_validate_webhook_url, sign_payload, validate_webhook_url
 
 
 def test_version_comparison_avoids_string_bug() -> None:
@@ -145,7 +146,111 @@ def test_reachability_import_vs_dev_vs_already_fixed() -> None:
     )
     assert already_fixed.exposure_weight == 0.0
     assert already_fixed.reachability_status == "already_fixed"
+    assert already_fixed.scope == "direct_runtime"
     assert already_fixed.priority_score == 0.0
+
+
+def test_multi_branch_version_selection_and_compare() -> None:
+    assert select_target_fixed_version("1.25.0", "1.24.0, 2.5.0") == "1.24.0"
+    assert select_target_fixed_version("2.4.0", "1.24.0, 2.5.0") == "2.5.0"
+    assert compare_versions("2.4.0", "1.24.0, 2.5.0") == -1
+    assert compare_versions("1.25.0", "1.24.0, 2.5.0") == 1
+
+
+def test_dev_package_imported_in_runtime_is_flagged_reachable() -> None:
+    files = {
+        "requirements.txt": "pytest==8.3.2\n",
+        "app/main.py": "import pytest\nprint(pytest.__version__)\n",
+    }
+    ctx = build_code_context(files)
+    res = evaluate_reachability(
+        RawFinding(
+            cve_id="CVE-2024-88888",
+            package_name="pytest",
+            ecosystem="pypi",
+            installed_version="8.3.2",
+            fixed_version="8.4.0",
+            cvss_score=8.5,
+            epss_score=0.5,
+            severity="HIGH",
+            target_file="requirements.txt",
+        ),
+        ctx,
+    )
+    assert res.reachability_status == "reachable_imported"
+    assert res.exposure_weight == 1.0
+    assert "warning" in res.reachability_reason.lower()
+
+
+def test_go_import_matching_rejects_short_substrings() -> None:
+    ctx = build_code_context({"main.go": 'package main\nimport "github.com/acme/magneto"\n'})
+    res = evaluate_reachability(
+        RawFinding(
+            cve_id="CVE-2024-77777",
+            package_name="net",
+            ecosystem="go",
+            installed_version="0.1.0",
+            fixed_version="0.2.0",
+            cvss_score=7.0,
+            epss_score=0.2,
+            severity="HIGH",
+            target_file="go.mod",
+        ),
+        ctx,
+    )
+    assert res.reachability_status != "reachable_imported"
+
+
+def test_terraform_scoping_ignores_unrelated_public_resources() -> None:
+    tf = (
+        'resource "aws_security_group" "public_alb" {\n'
+        '  ingress {\n'
+        '    from_port   = 443\n'
+        '    to_port     = 443\n'
+        '    cidr_blocks = ["0.0.0.0/0"]\n'
+        '  }\n'
+        '}\n\n'
+        'resource "aws_security_group" "internal_sg" {\n'
+        '  ingress {\n'
+        '    from_port   = 22\n'
+        '    to_port     = 22\n'
+        '    cidr_blocks = ["10.1.0.0/16"]\n'
+        '  }\n'
+        '}\n'
+    )
+    ctx = build_code_context({"main.tf": tf})
+    internal = evaluate_reachability(
+        RawFinding(
+            cve_id="AVD-AWS-0107",
+            package_name="aws_security_group.internal_sg",
+            ecosystem="terraform",
+            installed_version="misconfigured",
+            fixed_version="hardened",
+            is_misconfig=True,
+            title="Restricted msg check",
+            target_file="main.tf",
+        ),
+        ctx,
+    )
+    assert internal.scope == "iac_restricted"
+    assert internal.exposure_weight == 0.65
+
+    patch = synthesize_patch(
+        RawFinding(
+            cve_id="AVD-AWS-0107",
+            package_name="aws_security_group.public_alb",
+            ecosystem="terraform",
+            installed_version="misconfigured",
+            fixed_version="hardened",
+            is_misconfig=True,
+            title="Open ingress",
+            target_file="main.tf",
+        ),
+        {"main.tf": tf},
+    )
+    assert patch.patch_verified is False
+    assert "# TODO:" in patch.patch_diff
+    assert '10.1.0.0/16' not in patch.patch_diff or 'cidr_blocks = ["10.1.0.0/16"]' in patch.patch_diff
 
 
 def test_priority_score_bounds() -> None:
@@ -197,8 +302,51 @@ def test_patcher_generates_grounded_diffs_and_refuses_unknown_fix() -> None:
         ),
         SCENARIOS["terraform-cloud"]["files"],
     )
-    assert tf_patch.patch_verified is True
+    # Placeholder CIDR requires manual verification before apply.
+    assert tf_patch.patch_verified is False
     assert 'cidr_blocks = ["10.0.0.0/8"]' in tf_patch.patch_diff
+
+    # Missing Dockerfile and requirements.txt must not claim patch_verified=True
+    missing_docker = synthesize_patch(
+        RawFinding(
+            cve_id="CVE-2024-6119",
+            package_name="openssl",
+            ecosystem="container",
+            installed_version="3.1.6-r0",
+            fixed_version="3.1.7-r0",
+            target_file="Dockerfile",
+        ),
+        {},
+    )
+    assert missing_docker.patch_verified is False
+
+    missing_req = synthesize_patch(
+        RawFinding(
+            cve_id="CVE-2024-47874",
+            package_name="starlette",
+            ecosystem="pypi",
+            installed_version="0.38.6",
+            fixed_version="0.40.0",
+            target_file="requirements.txt",
+        ),
+        {},
+    )
+    assert missing_req.patch_verified is False
+
+    # Preserve 4-space indentation in package.json diffs
+    pkg4 = json.dumps({"dependencies": {"express": "^4.18.2", "jsonwebtoken": "8.5.1"}}, indent=4) + "\n"
+    npm4 = synthesize_patch(
+        RawFinding(
+            cve_id="CVE-2022-23529",
+            package_name="jsonwebtoken",
+            ecosystem="npm",
+            installed_version="8.5.1",
+            fixed_version="9.0.0",
+            target_file="package.json",
+        ),
+        {"package.json": pkg4},
+    )
+    assert '    "dependencies"' in npm4.patch_diff or '        "jsonwebtoken": "9.0.0"' in npm4.patch_diff
 
     unfixed = synthesize_patch(
         RawFinding(
@@ -223,6 +371,8 @@ def test_embeddings_deterministic_and_semantic() -> None:
     assert a == embed_text("HTTP/2 rapid reset DoS mitigation in reverse proxy")
     assert cosine_similarity(a, b) > cosine_similarity(a, c)
     assert format_pgvector(a).startswith("[")
+    boosted = extract_boost_terms("HTTP/2 rapid reset DoS mitigation")
+    assert "http/2" in boosted and "rapid" in boosted and "reset" in boosted
 
 
 def test_ssrf_webhook_guard_and_hmac() -> None:
@@ -233,9 +383,13 @@ def test_ssrf_webhook_guard_and_hmac() -> None:
         "https://169.254.169.254/latest/meta-data/",
         "https://10.0.0.5/hook",
         "https://user:pass@example.com/hook",
+        "https://93.184.216.34:8080/hook",
     ):
         with pytest.raises(ValueError):
             validate_webhook_url(bad)
+
+    _u, host, port, path, pinned = resolve_and_validate_webhook_url("https://93.184.216.34/hook")
+    assert (host, port, path, pinned) == ("93.184.216.34", 443, "/hook", "93.184.216.34")
 
     sig = sign_payload(b'{"ok":true}', "test-secret")
     assert sig.startswith("sha256=")

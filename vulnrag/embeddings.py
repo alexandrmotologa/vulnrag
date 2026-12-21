@@ -106,6 +106,21 @@ def embed_text(text: str, *, boost_terms: list[str] | None = None) -> list[float
     return [round(v / norm, 6) for v in vec]
 
 
+def extract_boost_terms(text: str, *, extra: list[str] | None = None, limit: int = 12) -> list[str]:
+    """Tokenize free text into deduplicated boost terms matching index-time weighting."""
+    terms: list[str] = []
+    seen: set[str] = set()
+    for raw in list(extra or []) + TOKEN_RE.findall((text or "").lower()):
+        clean = raw.strip().lower()
+        if not clean or clean in STOPWORDS or len(clean) < 2 or clean in seen:
+            continue
+        seen.add(clean)
+        terms.append(clean)
+        if len(terms) >= limit:
+            break
+    return terms
+
+
 def format_pgvector(vec: list[float]) -> str:
     """Serialize a float vector into PostgreSQL pgvector literal notation."""
     if len(vec) != EMBEDDING_DIM:

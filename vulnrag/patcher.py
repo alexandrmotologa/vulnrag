@@ -5,15 +5,16 @@ from __future__ import annotations
 import difflib
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from vulnrag.models import RawFinding
-from vulnrag.parsers import compare_versions, normalize_package_name
+from vulnrag.parsers import compare_versions, normalize_package_name, select_target_fixed_version
 
 REQ_LINE_RE = re.compile(
     r"^(\s*)([A-Za-z0-9][A-Za-z0-9._-]*)(\[[^\]]+\])?(\s*(?:===|==|~=|>=|<=|>|<)\s*)?([^;\s#]+)?(.*)$"
 )
-FROM_TAG_RE = re.compile(r"^(\s*FROM\s+(?:--platform=\S+\s+)?)([^:\s]+)(?::([^\s]+))?(.*)$", re.IGNORECASE)
+TF_RESOURCE_HEADER_RE = re.compile(r'^\s*resource\s+"([^"]+)"\s+"([^"]+)"\s*\{', re.IGNORECASE)
 
 
 @dataclass
@@ -31,12 +32,11 @@ def synthesize_patch(
     effective_fixed_version: str = "",
 ) -> PatchResult:
     """Build a unified diff against the actual manifest/IaC file without inventing versions."""
-    fixed = (effective_fixed_version or finding.fixed_version or "").strip()
-    if "," in fixed:
-        fixed = fixed.split(",")[0].strip()
-
+    raw_fixed = (effective_fixed_version or finding.fixed_version or "").strip()
     if finding.is_misconfig or finding.ecosystem == "terraform" or finding.target_file.lower().endswith(".tf"):
         return _patch_terraform(finding, files)
+
+    fixed = select_target_fixed_version(finding.installed_version, raw_fixed)
 
     if not fixed or fixed.lower() in {"unknown", "none", "n/a", "unfixed"}:
         return PatchResult(
@@ -46,7 +46,6 @@ def synthesize_patch(
             note="No verified fixed version is listed in the scanner report or advisory corpus. Apply compensating controls until upstream releases a fix.",
         )
 
-    # Guard against accidental downgrades
     cmp_val = compare_versions(finding.installed_version, fixed)
     if cmp_val is not None and cmp_val >= 0:
         return PatchResult(
@@ -84,6 +83,17 @@ def _unified_diff(filename: str, before: str, after: str) -> str:
         n=2,
     )
     return "".join(lines).rstrip("\n")
+
+
+def _detect_json_indent(content: str) -> int | str:
+    for line in content.splitlines():
+        if line.startswith("\t"):
+            return "\t"
+        stripped = line.lstrip(" ")
+        spaces = len(line) - len(stripped)
+        if spaces >= 2 and stripped.startswith('"'):
+            return min(spaces, 8)
+    return 2
 
 
 def _patch_requirements(finding: RawFinding, files: dict[str, str], fixed: str) -> PatchResult:
@@ -126,16 +136,23 @@ def _patch_requirements(finding: RawFinding, files: dict[str, str], fixed: str) 
                 note=f"Updated {finding.package_name} pin to verified fixed version {fixed} in {path}.",
             )
 
-    # Transitive pin suggestion when not declared directly
-    target = candidates[0][0] if candidates else (finding.target_file or "requirements.txt")
-    base_content = files.get(target, "")
+    if not candidates:
+        target = finding.target_file or "requirements.txt"
+        return PatchResult(
+            target_file=target,
+            patch_diff=f"--- a/{target}\n+++ b/{target}\n@@ -0,0 +1 @@\n+{finding.package_name}>={fixed}\n",
+            patch_verified=False,
+            note=f"No requirements.txt supplied in bundle; suggested constraint {finding.package_name}>={fixed} requires manual verification.",
+        )
+
+    target, base_content = candidates[0]
     separator = "\n" if base_content and not base_content.endswith("\n") else ""
     after = f"{base_content}{separator}{finding.package_name}>={fixed}\n"
     diff = _unified_diff(target, base_content, after)
     return PatchResult(
         target_file=target,
         patch_diff=diff,
-        patch_verified=True,
+        patch_verified=bool(diff),
         note=f"{finding.package_name} is transitive; proposed minimum constraint {finding.package_name}>={fixed} in {target}.",
     )
 
@@ -154,6 +171,7 @@ def _patch_package_json(finding: RawFinding, files: dict[str, str], fixed: str) 
             continue
         if not isinstance(data, dict):
             continue
+        indent = _detect_json_indent(content)
         changed = False
         for section in ("dependencies", "devDependencies", "optionalDependencies"):
             deps = data.get(section)
@@ -168,7 +186,8 @@ def _patch_package_json(finding: RawFinding, files: dict[str, str], fixed: str) 
                         deps[key] = new_spec
                         changed = True
         if changed:
-            after = json.dumps(data, indent=2) + "\n"
+            trailing = "\n" if content.endswith("\n") else ""
+            after = json.dumps(data, indent=indent) + trailing
             diff = _unified_diff(path, content, after)
             return PatchResult(
                 target_file=path,
@@ -177,7 +196,6 @@ def _patch_package_json(finding: RawFinding, files: dict[str, str], fixed: str) 
                 note=f"Updated {finding.package_name} to {fixed} in {path}.",
             )
 
-    # Transitive npm override suggestion
     if candidates:
         path, content = candidates[0]
         try:
@@ -185,15 +203,17 @@ def _patch_package_json(finding: RawFinding, files: dict[str, str], fixed: str) 
         except json.JSONDecodeError:
             data = None
         if isinstance(data, dict):
+            indent = _detect_json_indent(content)
             overrides = data.setdefault("overrides", {})
             if isinstance(overrides, dict):
                 overrides[finding.package_name] = fixed
-                after = json.dumps(data, indent=2) + "\n"
+                trailing = "\n" if content.endswith("\n") else ""
+                after = json.dumps(data, indent=indent) + trailing
                 diff = _unified_diff(path, content, after)
                 return PatchResult(
                     target_file=path,
                     patch_diff=diff,
-                    patch_verified=True,
+                    patch_verified=bool(diff),
                     note=f"Added transitive npm override for {finding.package_name}@{fixed} in {path}.",
                 )
 
@@ -226,8 +246,8 @@ def _patch_gomod(finding: RawFinding, files: dict[str, str], fixed: str) -> Patc
     return PatchResult(
         target_file=target,
         patch_diff=_unified_diff(target, before, after),
-        patch_verified=True,
-        note=f"Run 'go get {finding.package_name}@{v_fixed} && go mod tidy' to apply this upgrade.",
+        patch_verified=False,
+        note=f"No matching go.mod supplied; run 'go get {finding.package_name}@{v_fixed} && go mod tidy' to apply.",
     )
 
 
@@ -240,12 +260,12 @@ def _patch_dockerfile(finding: RawFinding, files: dict[str, str], fixed: str) ->
     if not candidates:
         target = finding.target_file or "Dockerfile"
         before = f"# Vulnerable package: {finding.package_name}@{finding.installed_version}\n"
-        after = f"RUN apk add --no-cache --upgrade {finding.package_name}={fixed}\n"
+        after = f"# Upgrade {finding.package_name} to {fixed} using your base image package manager (apk/apt)\n"
         return PatchResult(
             target_file=target,
             patch_diff=_unified_diff(target, before, after),
-            patch_verified=True,
-            note=f"No Dockerfile supplied; proposed explicit package upgrade pin for {finding.package_name}={fixed}.",
+            patch_verified=False,
+            note=f"No Dockerfile supplied in bundle; cannot confirm Alpine vs Debian package manager for {finding.package_name} ({fixed}).",
         )
 
     path, content = candidates[0]
@@ -275,6 +295,49 @@ def _patch_dockerfile(finding: RawFinding, files: dict[str, str], fixed: str) ->
     )
 
 
+def _rewrite_terraform_blocks(
+    content: str,
+    target_resource: str,
+    transform: Callable[[str], str],
+    *,
+    allow_related_block: bool = False,
+) -> str:
+    """Apply transform only inside matching HCL resource blocks to avoid collateral edits."""
+    lines = content.splitlines(keepends=True)
+    target = target_resource.strip().lower()
+    has_explicit = bool(re.match(r"^[a-z0-9_]+\.[a-z0-9_-]+$", target))
+    if not has_explicit:
+        return transform(content)
+
+    out: list[str] = []
+    idx = 0
+    while idx < len(lines):
+        m = TF_RESOURCE_HEADER_RE.match(lines[idx])
+        if not m:
+            out.append(lines[idx])
+            idx += 1
+            continue
+
+        res_id = f"{m.group(1)}.{m.group(2)}".lower()
+        res_name = m.group(2).lower()
+        target_name = target.split(".", 1)[1]
+        matches = res_id == target or (
+            allow_related_block and res_name.startswith(target_name) and m.group(1).lower().startswith("aws_s3_bucket")
+        )
+        # Collect brace-balanced resource block
+        block_lines = [lines[idx]]
+        depth = lines[idx].count("{") - lines[idx].count("}")
+        idx += 1
+        while idx < len(lines) and depth > 0:
+            block_lines.append(lines[idx])
+            depth += lines[idx].count("{") - lines[idx].count("}")
+            idx += 1
+        block_text = "".join(block_lines)
+        out.append(transform(block_text) if matches else block_text)
+
+    return "".join(out)
+
+
 def _patch_terraform(finding: RawFinding, files: dict[str, str]) -> PatchResult:
     candidates = [
         (path, content) for path, content in files.items() if path.lower().endswith(".tf")
@@ -284,34 +347,53 @@ def _patch_terraform(finding: RawFinding, files: dict[str, str]) -> PatchResult:
     for path, content in candidates:
         after = content
         note = ""
-        if any(k in desc_low for k in ("0.0.0.0", "ingress", "security group", "ssh", "avd-aws-0107")):
-            after = re.sub(
-                r'cidr_blocks\s*=\s*\[\s*"0\.0\.0\.0/0"\s*\]',
-                'cidr_blocks = ["10.0.0.0/8"] # TODO: replace with corporate VPN/bastion CIDR',
+        verified = True
+
+        if re.search(r"\b(?:0\.0\.0\.0|ingress|security[\s_]+group|ssh|avd-aws-0107)\b", desc_low):
+            def _harden_ingress(block: str) -> str:
+                updated = re.sub(
+                    r'cidr_blocks\s*=\s*\[\s*"0\.0\.0\.0/0"\s*\]',
+                    'cidr_blocks = ["10.0.0.0/8"] # TODO: replace with approved VPN/bastion CIDR',
+                    block,
+                )
+                return re.sub(
+                    r'ipv6_cidr_blocks\s*=\s*\[\s*"::/0"\s*\]',
+                    "ipv6_cidr_blocks = []",
+                    updated,
+                )
+
+            after = _rewrite_terraform_blocks(content, finding.package_name, _harden_ingress)
+            verified = "# TODO:" not in after
+            note = (
+                f"Scoped ingress CIDR hardening to {finding.package_name} in {path}. "
+                "Replace placeholder 10.0.0.0/8 CIDR with your approved source range before apply."
+            )
+        elif re.search(r"\b(?:encrypt(?:ed|ion)?|storage_encrypted|kms|avd-aws-0065|avd-aws-0080)\b", desc_low):
+            def _harden_enc(block: str) -> str:
+                updated = re.sub(r"storage_encrypted\s*=\s*false", "storage_encrypted = true", block, flags=re.IGNORECASE)
+                return re.sub(r"enable_key_rotation\s*=\s*false", "enable_key_rotation = true", updated, flags=re.IGNORECASE)
+
+            after = _rewrite_terraform_blocks(content, finding.package_name, _harden_enc)
+            note = f"Enabled encryption-at-rest and/or KMS key rotation for {finding.package_name} in {path}."
+        elif re.search(r"\b(?:s3|bucket|public|acl|avd-aws-0086|avd-aws-0087)\b", desc_low):
+            def _harden_s3(block: str) -> str:
+                updated = re.sub(r'acl\s*=\s*"public-read(?:-write)?"', 'acl = "private"', block, flags=re.IGNORECASE)
+                updated = re.sub(r"block_public_acls\s*=\s*false", "block_public_acls = true", updated, flags=re.IGNORECASE)
+                return re.sub(r"block_public_policy\s*=\s*false", "block_public_policy = true", updated, flags=re.IGNORECASE)
+
+            after = _rewrite_terraform_blocks(
                 content,
+                finding.package_name,
+                _harden_s3,
+                allow_related_block=True,
             )
-            after = re.sub(
-                r'ipv6_cidr_blocks\s*=\s*\[\s*"::/0"\s*\]',
-                'ipv6_cidr_blocks = []',
-                after,
-            )
-            note = f"Restricted wide-open ingress CIDR blocks in {path}. Confirm allowed corporate source range before apply."
-        elif any(k in desc_low for k in ("encrypt", "storage_encrypted", "kms", "avd-aws-0065", "avd-aws-0080")):
-            after = re.sub(r"storage_encrypted\s*=\s*false", "storage_encrypted = true", content, flags=re.IGNORECASE)
-            if after == content:
-                after = re.sub(r"enable_key_rotation\s*=\s*false", "enable_key_rotation = true", content, flags=re.IGNORECASE)
-            note = f"Enabled encryption-at-rest and/or KMS key rotation in {path}."
-        elif any(k in desc_low for k in ("s3", "bucket", "public", "acl", "avd-aws-0086", "avd-aws-0087")):
-            after = re.sub(r'acl\s*=\s*"public-read(?:-write)?"', 'acl = "private"', content, flags=re.IGNORECASE)
-            after = re.sub(r"block_public_acls\s*=\s*false", "block_public_acls = true", after, flags=re.IGNORECASE)
-            after = re.sub(r"block_public_policy\s*=\s*false", "block_public_policy = true", after, flags=re.IGNORECASE)
-            note = f"Disabled public ACLs and enabled S3 public access block flags in {path}."
+            note = f"Disabled public ACLs and enabled S3 public access block flags for {finding.package_name} in {path}."
 
         if after != content:
             return PatchResult(
                 target_file=path,
                 patch_diff=_unified_diff(path, content, after),
-                patch_verified=True,
+                patch_verified=verified,
                 note=note,
             )
 

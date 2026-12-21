@@ -49,6 +49,25 @@ export function TriageWorkbench({ initialScanId }: { initialScanId?: string }) {
   const [webhookUrl, setWebhookUrl] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [exporting, setExporting] = useState<string>("");
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem("vulnrag_reviewer_name");
+      if (saved) setReviewerName(saved);
+    } catch {
+      // ignore storage access errors
+    }
+  }, []);
+
+  const updateReviewerName = (val: string) => {
+    setReviewerName(val);
+    try {
+      window.localStorage.setItem("vulnrag_reviewer_name", val);
+    } catch {
+      // ignore storage access errors
+    }
+  };
 
   const loadScanDetail = useCallback(async (scanId: string) => {
     setError("");
@@ -122,6 +141,40 @@ export function TriageWorkbench({ initialScanId }: { initialScanId?: string }) {
       setConfirmChecked(false);
     }
   }, [selectedFinding?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    setConfirmDeleteOpen(false);
+  }, [activeScan?.scan_id]);
+
+  // Keyboard navigation across the triage queue (j/k or ArrowDown/ArrowUp).
+  useEffect(() => {
+    if (filteredFindings.length === 0) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      const tag = (ev.target as HTMLElement | null)?.tagName?.toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select" || ev.metaKey || ev.ctrlKey || ev.altKey) {
+        return;
+      }
+      if (ev.key === "Escape" && confirmDeleteOpen) {
+        setConfirmDeleteOpen(false);
+        return;
+      }
+      if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp" && ev.key !== "j" && ev.key !== "k") {
+        return;
+      }
+      const curIdx = filteredFindings.findIndex((f) => f.id === selectedId);
+      const nextIdx =
+        ev.key === "ArrowDown" || ev.key === "j"
+          ? Math.min(filteredFindings.length - 1, curIdx < 0 ? 0 : curIdx + 1)
+          : Math.max(0, curIdx <= 0 ? 0 : curIdx - 1);
+      const next = filteredFindings[nextIdx];
+      if (next && next.id !== selectedId) {
+        ev.preventDefault();
+        setSelectedId(next.id);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [filteredFindings, selectedId, confirmDeleteOpen]);
 
   const handleReview = async (decision: "approved" | "deferred") => {
     if (!selectedFinding || !activeScan) return;
@@ -232,6 +285,7 @@ export function TriageWorkbench({ initialScanId }: { initialScanId?: string }) {
     if (!activeScan) return;
     setSubmitting(true);
     setNotice(null);
+    setConfirmDeleteOpen(false);
     try {
       await api.deleteScan(activeScan.scan_id);
       setNotice({ kind: "ok", text: `Deleted scan ${activeScan.project_name}.` });
@@ -350,16 +404,37 @@ export function TriageWorkbench({ initialScanId }: { initialScanId?: string }) {
             <Printer size={14} aria-hidden="true" />
             <span>Print</span>
           </button>
-          <button
-            type="button"
-            onClick={() => void handleDeleteScan()}
-            disabled={submitting}
-            className="ui-btn ui-btn-danger"
-            aria-label="Delete active scan"
-          >
-            <Trash size={14} aria-hidden="true" />
-            <span>Delete</span>
-          </button>
+          {confirmDeleteOpen ? (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void handleDeleteScan()}
+                disabled={submitting}
+                className="ui-btn ui-btn-danger"
+              >
+                <span>{submitting ? "Deleting..." : "Confirm Delete"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteOpen(false)}
+                disabled={submitting}
+                className="ui-btn"
+              >
+                <span>Cancel</span>
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmDeleteOpen(true)}
+              disabled={submitting}
+              className="ui-btn ui-btn-danger"
+              aria-label="Delete active scan"
+            >
+              <Trash size={14} aria-hidden="true" />
+              <span>Delete</span>
+            </button>
+          )}
         </div>
       </section>
 
@@ -602,6 +677,21 @@ export function TriageWorkbench({ initialScanId }: { initialScanId?: string }) {
                 </div>
               </div>
 
+              {/* Transparent score formula strip */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#27272A] bg-[#0D0D10] px-3 py-2 text-[11px] text-[#A1A1AA]">
+                <span className="font-mono-num">
+                  Score = (0.45 × {(selectedFinding.cvss_score / 10).toFixed(2)} + 0.55 ×{" "}
+                  {Math.sqrt(Math.max(0, selectedFinding.epss_score)).toFixed(2)}) ×{" "}
+                  {selectedFinding.exposure_weight.toFixed(2)} × 100 ={" "}
+                  <strong className="text-[#FAFAFA]">{selectedFinding.priority_score.toFixed(1)}</strong>
+                </span>
+                {selectedFinding.epss_estimated ? (
+                  <span className="text-[#FCD34D]">*EPSS fallback (5%) used because advisory lacked EPSS</span>
+                ) : (
+                  <span className="text-[#71717A]">Use j/k or ↑/↓ to step through queue</span>
+                )}
+              </div>
+
               {/* Reachability Evidence */}
               <div className="space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -647,13 +737,50 @@ export function TriageWorkbench({ initialScanId }: { initialScanId?: string }) {
                     <ShieldWarning size={16} className="text-[#F59E0B]" aria-hidden="true" />
                     <span>CVE advisory context &amp; upgrade rationale</span>
                   </h2>
-                  <span className="ui-chip rounded border border-[#27272A] bg-[#0D0D10] px-2 py-0.5 font-mono-num text-[10px] text-[#A1A1AA]">
-                    rationale: {selectedFinding.rationale_source}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span
+                      className={`ui-chip rounded border px-2 py-0.5 text-[10px] font-medium ${
+                        selectedFinding.advisory_match_type === "exact"
+                          ? "border-[#10B981]/40 bg-[#10B981]/15 text-[#6EE7B7]"
+                          : selectedFinding.advisory_match_type === "related"
+                            ? "border-[#F59E0B]/40 bg-[#F59E0B]/15 text-[#FCD34D]"
+                            : "border-[#27272A] bg-[#0D0D10] text-[#A1A1AA]"
+                      }`}
+                    >
+                      {selectedFinding.advisory_match_type === "exact"
+                        ? "Exact CVE Match"
+                        : selectedFinding.advisory_match_type === "related"
+                          ? `Related: ${selectedFinding.matched_advisory_cve || "read-only"}`
+                          : "No Corpus Match"}
+                    </span>
+                    {selectedFinding.advisory_match_type !== "none" ? (
+                      <span className="ui-chip rounded border border-[#27272A] bg-[#0D0D10] px-2 py-0.5 font-mono-num text-[10px] text-[#A1A1AA]">
+                        vec {selectedFinding.advisory_vector_score.toFixed(2)} · lex{" "}
+                        {selectedFinding.advisory_lexical_score.toFixed(2)} · rrf{" "}
+                        {selectedFinding.advisory_rrf_score.toFixed(4)}
+                      </span>
+                    ) : null}
+                    <span className="ui-chip rounded border border-[#27272A] bg-[#0D0D10] px-2 py-0.5 font-mono-num text-[10px] text-[#A1A1AA]">
+                      rationale: {selectedFinding.rationale_source}
+                    </span>
+                  </div>
                 </div>
-                <p className="text-sm text-[#D4D4D8]">
-                  {selectedFinding.advisory_summary || selectedFinding.llm_rationale}
-                </p>
+                {selectedFinding.advisory_summary ? (
+                  <p className="text-sm text-[#D4D4D8]">{selectedFinding.advisory_summary}</p>
+                ) : null}
+                {selectedFinding.llm_rationale ? (
+                  <div className="rounded-md border border-[#27272A] bg-[#0D0D10] px-3 py-2.5 text-xs leading-relaxed text-[#D4D4D8]">
+                    <span className="mr-1.5 font-mono-num text-[10px] uppercase text-[#38BDF8]">
+                      Rationale ({selectedFinding.rationale_source}):
+                    </span>
+                    {selectedFinding.llm_rationale}
+                  </div>
+                ) : null}
+                {selectedFinding.advisory_match_type === "related" ? (
+                  <p className="text-xs text-[#FCD34D]">
+                    Related advisory {selectedFinding.matched_advisory_cve} is shown as read-only context; fixed version and EPSS were not inherited from a different CVE.
+                  </p>
+                ) : null}
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                   <div className="rounded-md border border-[#27272A] bg-[#0D0D10] p-3">
                     <p className="text-[11px] font-medium text-[#FCD34D]">Breaking change caveats</p>
@@ -668,6 +795,33 @@ export function TriageWorkbench({ initialScanId }: { initialScanId?: string }) {
                     </p>
                   </div>
                 </div>
+                {selectedFinding.advisory_references.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px]">
+                    <span className="text-[#71717A]">References:</span>
+                    {selectedFinding.advisory_references
+                      .filter((u) => u.startsWith("https://") || u.startsWith("http://"))
+                      .slice(0, 3)
+                      .map((refUrl) => {
+                        let label = refUrl;
+                        try {
+                          label = new URL(refUrl).hostname.replace(/^www\./, "");
+                        } catch {
+                          // keep raw url
+                        }
+                        return (
+                          <a
+                            key={refUrl}
+                            href={refUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="font-mono-num text-[#38BDF8] underline underline-offset-2 hover:text-[#7DD3FC]"
+                          >
+                            {label}
+                          </a>
+                        );
+                      })}
+                  </div>
+                ) : null}
               </div>
 
               {/* Unified Patch Diff */}
@@ -700,7 +854,7 @@ export function TriageWorkbench({ initialScanId }: { initialScanId?: string }) {
                       id="reviewer-name"
                       type="text"
                       value={reviewerName}
-                      onChange={(e) => setReviewerName(e.target.value)}
+                      onChange={(e) => updateReviewerName(e.target.value)}
                       placeholder="e.g. Elena AppSec"
                       className="ui-input !text-xs"
                     />
@@ -733,6 +887,12 @@ export function TriageWorkbench({ initialScanId }: { initialScanId?: string }) {
                     className="ui-input !text-xs"
                   />
                 </div>
+
+                {!selectedFinding.patch_verified ? (
+                  <p className="rounded-md border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-3 py-2 text-xs text-[#FCD34D]">
+                    Manual review required: this patch contains a placeholder or lacks a verified automated manifest diff. Approving records manual review / risk acceptance in the audit log.
+                  </p>
+                ) : null}
 
                 <label className="flex cursor-pointer items-start gap-2.5 text-xs text-[#D4D4D8]">
                   <input
@@ -775,7 +935,11 @@ export function TriageWorkbench({ initialScanId }: { initialScanId?: string }) {
                     <PaperPlaneTilt size={15} aria-hidden="true" />
                     <span>Send Webhook</span>
                   </button>
-                  {selectedFinding.webhook_dispatched_at ? (
+                  {selectedFinding.approval_status !== "approved" ? (
+                    <span className="text-[11px] text-[#71717A]">
+                      Approve finding first to enable webhook dispatch.
+                    </span>
+                  ) : selectedFinding.webhook_dispatched_at ? (
                     <span className="font-mono-num text-[11px] text-[#6EE7B7]">
                       Sent {formatShortDate(selectedFinding.webhook_dispatched_at)}
                     </span>

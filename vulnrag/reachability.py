@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 
 from vulnrag.config import (
@@ -23,6 +24,20 @@ from vulnrag.parsers import (
     WorkspaceCodeContext,
     compare_versions,
     normalize_package_name,
+    select_target_fixed_version,
+)
+
+TF_INGRESS_RE = re.compile(
+    r"\b(?:ingress|0\.0\.0\.0(?:/0)?|::/0|security[\s_]+group|ssh|port|sg|avd-aws-0107)\b",
+    re.IGNORECASE,
+)
+TF_S3_RE = re.compile(
+    r"\b(?:s3|bucket|public|acl|avd-aws-0086|avd-aws-0087)\b",
+    re.IGNORECASE,
+)
+TF_ENC_RE = re.compile(
+    r"\b(?:encrypt(?:ed|ion)?|kms|rds|storage|avd-aws-0065|avd-aws-0080)\b",
+    re.IGNORECASE,
 )
 
 # Common PyPI package -> import module aliases
@@ -108,10 +123,31 @@ def evaluate_reachability(
         epss = DEFAULT_EPSS_FALLBACK
         epss_estimated = True
 
-    fixed = (effective_fixed_version or finding.fixed_version or "").strip()
+    fixed = (
+        select_target_fixed_version(finding.installed_version, effective_fixed_version or finding.fixed_version)
+        if not finding.is_misconfig
+        else (effective_fixed_version or finding.fixed_version or "").strip()
+    )
     evidence: list[EvidenceLocation] = []
+    eco = finding.ecosystem
+    norm_pkg = normalize_package_name(finding.package_name, eco)
+    manifest_hits = ctx.manifests.get((eco, norm_pkg), [])
+    is_known_dev = (eco == "pypi" and norm_pkg in PYTHON_DEV_PACKAGES) or (
+        eco == "npm" and norm_pkg in JS_DEV_PACKAGES
+    )
 
-    # 1. Version check: already patched findings drop to exposure 0.0
+    def _infer_scope() -> ScopeLevel:
+        if eco == "terraform" or finding.target_file.lower().endswith(".tf"):
+            return "iac_restricted"
+        if eco == "container" or "dockerfile" in finding.target_file.lower():
+            return "container_base"
+        if is_known_dev or (manifest_hits and all(h.is_dev for h in manifest_hits)):
+            return "dev_only"
+        if manifest_hits:
+            return "direct_runtime"
+        return "transitive_runtime"
+
+    # 1. Version check: already patched findings drop to exposure 0.0 while preserving scope
     if not finding.is_misconfig and fixed:
         cmp_val = compare_versions(finding.installed_version, fixed)
         if cmp_val is not None and cmp_val >= 0:
@@ -124,7 +160,7 @@ def evaluate_reachability(
                 )
             )
             return ReachabilityResult(
-                scope="unknown",
+                scope=_infer_scope(),
                 exposure_weight=0.0,
                 reachability_status="already_fixed",
                 reachability_reason=(
@@ -137,9 +173,6 @@ def evaluate_reachability(
                 triage_bucket="suppressed_noise",
             )
 
-    eco = finding.ecosystem
-    norm_pkg = normalize_package_name(finding.package_name, eco)
-
     # 2. Terraform / IaC findings
     if eco == "terraform" or finding.target_file.lower().endswith(".tf"):
         return _evaluate_terraform(finding, ctx, epss, epss_estimated, evidence)
@@ -148,8 +181,7 @@ def evaluate_reachability(
     if eco == "container" or "dockerfile" in finding.target_file.lower():
         return _evaluate_container(finding, ctx, epss, epss_estimated, evidence)
 
-    # 4. Dependency manifest lookup (PyPI / npm / Go)
-    manifest_hits = ctx.manifests.get((eco, norm_pkg), [])
+    # 4. Collect manifest evidence (PyPI / npm / Go)
     for hit in manifest_hits:
         evidence.append(
             EvidenceLocation(
@@ -160,9 +192,32 @@ def evaluate_reachability(
             )
         )
 
-    is_known_dev = (eco == "pypi" and norm_pkg in PYTHON_DEV_PACKAGES) or (
-        eco == "npm" and norm_pkg in JS_DEV_PACKAGES
-    )
+    # 5. Source import check runs BEFORE dev-only suppression so accidentally imported dev tools are caught.
+    import_hits = _find_import_hits(eco, norm_pkg, ctx)
+    for fpath, lineno, snippet in import_hits[:5]:
+        evidence.append(EvidenceLocation(file=fpath, line=lineno, kind="import_site", snippet=snippet))
+
+    if import_hits:
+        score = compute_priority_score(finding.cvss_score, epss, 1.00)
+        dev_warning = (
+            " (warning: package is declared as dev tooling but imported in runtime source)"
+            if (is_known_dev or (manifest_hits and all(h.is_dev for h in manifest_hits)))
+            else ""
+        )
+        return ReachabilityResult(
+            scope="direct_runtime",
+            exposure_weight=1.00,
+            reachability_status="reachable_imported",
+            reachability_reason=(
+                f"Direct import found in {import_hits[0][0]}:{import_hits[0][1]}; runtime code path can invoke {finding.package_name}{dev_warning}."
+            ),
+            evidence_locations=evidence,
+            epss_score=epss,
+            epss_estimated=epss_estimated,
+            priority_score=score,
+            triage_bucket=route_triage_bucket(score, finding.cvss_score, epss, 1.00),
+        )
+
     if is_known_dev or (manifest_hits and all(h.is_dev for h in manifest_hits)):
         score = compute_priority_score(finding.cvss_score, epss, 0.25)
         return ReachabilityResult(
@@ -177,27 +232,6 @@ def evaluate_reachability(
             epss_estimated=epss_estimated,
             priority_score=score,
             triage_bucket=route_triage_bucket(score, finding.cvss_score, epss, 0.25),
-        )
-
-    # 5. Source import check (AST for Python, regex imports for JS/TS and Go)
-    import_hits = _find_import_hits(eco, norm_pkg, ctx)
-    for fpath, lineno, snippet in import_hits[:5]:
-        evidence.append(EvidenceLocation(file=fpath, line=lineno, kind="import_site", snippet=snippet))
-
-    if import_hits:
-        score = compute_priority_score(finding.cvss_score, epss, 1.00)
-        return ReachabilityResult(
-            scope="direct_runtime",
-            exposure_weight=1.00,
-            reachability_status="reachable_imported",
-            reachability_reason=(
-                f"Direct import found in {import_hits[0][0]}:{import_hits[0][1]}; runtime code path can invoke {finding.package_name}."
-            ),
-            evidence_locations=evidence,
-            epss_score=epss,
-            epss_estimated=epss_estimated,
-            priority_score=score,
-            triage_bucket=route_triage_bucket(score, finding.cvss_score, epss, 1.00),
         )
 
     # 6. Direct manifest dependency without source files or without import evidence
@@ -268,11 +302,26 @@ def _find_import_hits(eco: str, norm_pkg: str, ctx: WorkspaceCodeContext) -> lis
     if eco == "go":
         hits = []
         for imported_mod, locs in ctx.go_imports.items():
-            if imported_mod == norm_pkg or imported_mod.startswith(norm_pkg + "/") or norm_pkg in imported_mod:
+            if imported_mod == norm_pkg or imported_mod.startswith(norm_pkg + "/"):
                 hits.extend(locs)
         return hits
 
     return []
+
+
+def _resource_matches(finding_pkg: str, resource_name: str) -> bool:
+    """Check whether a Terraform line belongs to the finding's target resource."""
+    target = (finding_pkg or "").strip().lower()
+    res = (resource_name or "").strip().lower()
+    if not target or not res:
+        return True
+    if target == res:
+        return True
+    if "." in target and res.startswith(target.split(".")[0]):
+        return target == res or res == target + "_block" or res.startswith(target + "_")
+    if "." in target:
+        return False
+    return target in res
 
 
 def _evaluate_terraform(
@@ -286,18 +335,24 @@ def _evaluate_terraform(
     public_s3_hits = []
     unenc_hits = []
     restricted_hits = []
+    target_res = finding.package_name.strip().lower()
+    has_explicit_resource = bool(re.match(r"^[a-z0-9_]+\.[a-z0-9_-]+$", target_res))
     for tctx in ctx.terraform_files:
         for line, res, snip in tctx.open_ingress_lines:
-            open_hits.append(EvidenceLocation(file=tctx.file, line=line, kind="public_ingress", snippet=f"{res}: {snip}"))
+            if not has_explicit_resource or _resource_matches(target_res, res):
+                open_hits.append(EvidenceLocation(file=tctx.file, line=line, kind="public_ingress", snippet=f"{res}: {snip}"))
         for line, res, snip in tctx.public_s3_lines:
-            public_s3_hits.append(EvidenceLocation(file=tctx.file, line=line, kind="public_storage", snippet=f"{res}: {snip}"))
+            if not has_explicit_resource or _resource_matches(target_res, res):
+                public_s3_hits.append(EvidenceLocation(file=tctx.file, line=line, kind="public_storage", snippet=f"{res}: {snip}"))
         for line, res, snip in tctx.unencrypted_lines:
-            unenc_hits.append(EvidenceLocation(file=tctx.file, line=line, kind="unencrypted_resource", snippet=f"{res}: {snip}"))
+            if not has_explicit_resource or _resource_matches(target_res, res):
+                unenc_hits.append(EvidenceLocation(file=tctx.file, line=line, kind="unencrypted_resource", snippet=f"{res}: {snip}"))
         for line, res, snip in tctx.restricted_ingress_lines:
-            restricted_hits.append(EvidenceLocation(file=tctx.file, line=line, kind="restricted_ingress", snippet=f"{res}: {snip}"))
+            if not has_explicit_resource or _resource_matches(target_res, res):
+                restricted_hits.append(EvidenceLocation(file=tctx.file, line=line, kind="restricted_ingress", snippet=f"{res}: {snip}"))
 
     desc_low = f"{finding.title} {finding.description} {finding.cve_id} {finding.package_name}".lower()
-    if open_hits and any(k in desc_low for k in ("ingress", "0.0.0.0", "security group", "ssh", "port", "sg", "avd-aws-0107")):
+    if open_hits and TF_INGRESS_RE.search(desc_low):
         evidence.extend(open_hits[:3])
         score = compute_priority_score(finding.cvss_score, epss, 1.00)
         return ReachabilityResult(
@@ -311,7 +366,7 @@ def _evaluate_terraform(
             priority_score=score,
             triage_bucket=route_triage_bucket(score, finding.cvss_score, epss, 1.00),
         )
-    if public_s3_hits and any(k in desc_low for k in ("s3", "bucket", "public", "acl", "avd-aws-0086", "avd-aws-0087")):
+    if public_s3_hits and TF_S3_RE.search(desc_low):
         evidence.extend(public_s3_hits[:3])
         score = compute_priority_score(finding.cvss_score, epss, 1.00)
         return ReachabilityResult(
@@ -325,7 +380,7 @@ def _evaluate_terraform(
             priority_score=score,
             triage_bucket=route_triage_bucket(score, finding.cvss_score, epss, 1.00),
         )
-    if unenc_hits and any(k in desc_low for k in ("encrypt", "kms", "rds", "storage", "avd-aws-0065", "avd-aws-0080")):
+    if unenc_hits and TF_ENC_RE.search(desc_low):
         evidence.extend(unenc_hits[:3])
         score = compute_priority_score(finding.cvss_score, epss, 0.65)
         return ReachabilityResult(

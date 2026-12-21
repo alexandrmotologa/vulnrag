@@ -142,8 +142,41 @@ def _parse_numeric_tuple(version_str: str) -> tuple[int, ...] | None:
     return tuple(int(p) for p in parts[:5])
 
 
+def _version_branch_tuple(version_str: str) -> tuple[int, int] | None:
+    tup = _parse_numeric_tuple(version_str)
+    if not tup:
+        return None
+    return (tup[0], tup[1] if len(tup) > 1 else 0)
+
+
+def select_target_fixed_version(installed: str, fixed_spec: str) -> str:
+    """Select the matching branch candidate from comma-separated fixed versions."""
+    raw = (fixed_spec or "").strip()
+    if not raw:
+        return ""
+    candidates = [part.strip() for part in raw.split(",") if part.strip()]
+    if not candidates:
+        return ""
+    if len(candidates) == 1:
+        return candidates[0]
+
+    inst_branch = _version_branch_tuple(installed)
+    if inst_branch is not None:
+        same_minor = [c for c in candidates if _version_branch_tuple(c) == inst_branch]
+        if same_minor:
+            return same_minor[0]
+        same_major = [
+            c
+            for c in candidates
+            if (_version_branch_tuple(c) or (-1, -1))[0] == inst_branch[0]
+        ]
+        if same_major:
+            return same_major[0]
+    return candidates[0]
+
+
 def compare_versions(installed: str, fixed: str) -> int | None:
-    """Compare two versions accurately.
+    """Compare two versions accurately, handling multi-branch fixed version lists.
 
     Returns:
       -1 if installed < fixed
@@ -152,12 +185,9 @@ def compare_versions(installed: str, fixed: str) -> int | None:
       None if either version cannot be compared reliably
     """
     inst = (installed or "").strip()
-    fix = (fixed or "").strip()
+    fix = select_target_fixed_version(inst, fixed)
     if not inst or not fix:
         return None
-    if "," in fix:
-        # Pick the first explicit fixed version candidate (e.g. "2.32.2, 3.0.0").
-        fix = fix.split(",")[0].strip()
 
     inst_clean = re.sub(r"^[\^~>=<\s]+", "", inst).lstrip("vV")
     fix_clean = re.sub(r"^[\^~>=<\s]+", "", fix).lstrip("vV")
