@@ -380,6 +380,9 @@ def test_ssrf_webhook_guard_and_hmac() -> None:
         "http://example.com/hook",
         "https://localhost/hook",
         "https://127.0.0.1/hook",
+        "https://[::ffff:127.0.0.1]/hook",
+        "https://[::ffff:169.254.169.254]/latest/meta-data/",
+        "https://100.64.0.1/hook",
         "https://169.254.169.254/latest/meta-data/",
         "https://10.0.0.5/hook",
         "https://user:pass@example.com/hook",
@@ -394,3 +397,106 @@ def test_ssrf_webhook_guard_and_hmac() -> None:
     sig = sign_payload(b'{"ok":true}', "test-secret")
     assert sig.startswith("sha256=")
     assert len(sig) == 7 + 64
+
+
+def test_gomod_and_pyproject_toml_reachability() -> None:
+    files = {
+        "go.mod": (
+            "module example.com/gateway\n\n"
+            "go 1.22\n\n"
+            "require (\n"
+            "    golang.org/x/crypto v0.28.0\n"
+            "    golang.org/x/text v0.18.0 // indirect\n"
+            ")\n"
+        ),
+        "pyproject.toml": (
+            '[project]\n'
+            'name = "demo"\n'
+            'dependencies = ["starlette>=0.38.6"]\n\n'
+            '[project.optional-dependencies]\n'
+            'dev = ["httpx>=0.27"]\n\n'
+            '[dependency-groups]\n'
+            'test = ["bandit>=1.7"]\n'
+        ),
+    }
+    ctx = build_code_context(files)
+
+    # Direct go.mod dependency with no source files -> reachable_exposed (1.00)
+    direct_go = evaluate_reachability(
+        RawFinding(
+            cve_id="CVE-2024-45337",
+            package_name="golang.org/x/crypto",
+            ecosystem="go",
+            installed_version="v0.28.0",
+            fixed_version="v0.31.0",
+            cvss_score=9.1,
+            epss_score=0.84,
+            severity="CRITICAL",
+            target_file="go.mod",
+        ),
+        ctx,
+    )
+    assert direct_go.scope == "direct_runtime"
+    assert direct_go.exposure_weight == 1.0
+
+    # Indirect go.mod dependency -> transitive_runtime (0.65)
+    indirect_go = evaluate_reachability(
+        RawFinding(
+            cve_id="CVE-2024-99991",
+            package_name="golang.org/x/text",
+            ecosystem="go",
+            installed_version="v0.18.0",
+            fixed_version="v0.19.0",
+            cvss_score=5.5,
+            epss_score=0.1,
+            severity="MEDIUM",
+            target_file="go.mod",
+        ),
+        ctx,
+    )
+    assert indirect_go.scope == "transitive_runtime"
+    assert indirect_go.exposure_weight == 0.65
+
+    # pyproject.toml dev group -> dev_only (0.25)
+    dev_py = evaluate_reachability(
+        RawFinding(
+            cve_id="CVE-2024-99992",
+            package_name="bandit",
+            ecosystem="pypi",
+            installed_version="1.7.0",
+            fixed_version="1.7.9",
+            cvss_score=6.0,
+            epss_score=0.05,
+            severity="MEDIUM",
+            target_file="pyproject.toml",
+        ),
+        ctx,
+    )
+    assert dev_py.scope == "dev_only"
+    assert dev_py.exposure_weight == 0.25
+
+    # pyproject.toml runtime dependency -> direct_runtime (1.00)
+    run_py = evaluate_reachability(
+        RawFinding(
+            cve_id="CVE-2024-47874",
+            package_name="starlette",
+            ecosystem="pypi",
+            installed_version="0.38.6",
+            fixed_version="0.40.0",
+            cvss_score=8.7,
+            epss_score=0.68,
+            severity="HIGH",
+            target_file="pyproject.toml",
+        ),
+        ctx,
+    )
+    assert run_py.scope == "direct_runtime"
+    assert run_py.exposure_weight == 1.0
+
+
+def test_sqlite_lexical_score_uses_word_boundaries() -> None:
+    from vulnrag.storage import _lexical_score
+
+    # "net" must NOT match inside "cabinet" or "network"
+    assert _lexical_score("net", "CVE-2024-0001", "cabinet", "Network utility", "cabinet manager") == 0.0
+    assert _lexical_score("net", "CVE-2023-44487", "golang.org/x/net", "HTTP/2 net/http", "rapid reset") > 0.0

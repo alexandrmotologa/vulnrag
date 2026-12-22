@@ -17,7 +17,7 @@ import {
   CircleNotch,
 } from "@phosphor-icons/react";
 import { api, downloadScanExport } from "@/lib/api";
-import type { FindingRecord, ScanDetail, ScanSummary, TriageBucket } from "@/lib/types";
+import type { ApprovalStatus, FindingRecord, ScanDetail, ScanSummary, TriageBucket } from "@/lib/types";
 import {
   APPROVAL_LABEL,
   BUCKET_LABEL,
@@ -31,12 +31,20 @@ import {
 import { DiffViewer } from "./DiffViewer";
 
 type FilterBucket = "all" | TriageBucket;
+type FilterApproval = "all" | ApprovalStatus;
 
-export function TriageWorkbench({ initialScanId }: { initialScanId?: string }) {
+export function TriageWorkbench({
+  initialScanId,
+  initialFindingId,
+}: {
+  initialScanId?: string;
+  initialFindingId?: string;
+}) {
   const [scans, setScans] = useState<ScanSummary[]>([]);
   const [activeScan, setActiveScan] = useState<ScanDetail | null>(null);
-  const [selectedId, setSelectedId] = useState<string>("");
+  const [selectedId, setSelectedId] = useState<string>(initialFindingId ?? "");
   const [bucketFilter, setBucketFilter] = useState<FilterBucket>("all");
+  const [approvalFilter, setApprovalFilter] = useState<FilterApproval>("all");
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -69,13 +77,19 @@ export function TriageWorkbench({ initialScanId }: { initialScanId?: string }) {
     }
   };
 
-  const loadScanDetail = useCallback(async (scanId: string) => {
+  const loadScanDetail = useCallback(async (scanId: string, preferredFindingId?: string) => {
     setError("");
     const detail = await api.getScan(scanId);
     setActiveScan(detail);
-    setSelectedId((prev) =>
-      detail.findings.some((f) => f.id === prev) ? prev : detail.findings[0]?.id ?? "",
-    );
+    setSelectedId((prev) => {
+      if (preferredFindingId && detail.findings.some((f) => f.id === preferredFindingId)) {
+        return preferredFindingId;
+      }
+      if (detail.findings.some((f) => f.id === prev)) {
+        return prev;
+      }
+      return detail.findings[0]?.id ?? "";
+    });
   }, []);
 
   const refreshAll = useCallback(
@@ -92,7 +106,7 @@ export function TriageWorkbench({ initialScanId }: { initialScanId?: string }) {
               ? initialScanId
               : list[0]?.scan_id;
         if (target) {
-          await loadScanDetail(target);
+          await loadScanDetail(target, initialFindingId);
         } else {
           setActiveScan(null);
           setSelectedId("");
@@ -103,7 +117,7 @@ export function TriageWorkbench({ initialScanId }: { initialScanId?: string }) {
         setLoading(false);
       }
     },
-    [initialScanId, loadScanDetail],
+    [initialScanId, initialFindingId, loadScanDetail],
   );
 
   useEffect(() => {
@@ -115,6 +129,7 @@ export function TriageWorkbench({ initialScanId }: { initialScanId?: string }) {
     const q = search.trim().toLowerCase();
     return activeScan.findings.filter((f) => {
       if (bucketFilter !== "all" && f.triage_bucket !== bucketFilter) return false;
+      if (approvalFilter !== "all" && f.approval_status !== approvalFilter) return false;
       if (!q) return true;
       return (
         f.cve_id.toLowerCase().includes(q) ||
@@ -123,7 +138,17 @@ export function TriageWorkbench({ initialScanId }: { initialScanId?: string }) {
         f.ecosystem.toLowerCase().includes(q)
       );
     });
-  }, [activeScan, bucketFilter, search]);
+  }, [activeScan, bucketFilter, approvalFilter, search]);
+
+  const approvalCounts = useMemo(() => {
+    const list = activeScan?.findings ?? [];
+    return {
+      all: list.length,
+      pending: list.filter((f) => f.approval_status === "pending").length,
+      approved: list.filter((f) => f.approval_status === "approved").length,
+      deferred: list.filter((f) => f.approval_status === "deferred").length,
+    };
+  }, [activeScan]);
 
   const selectedFinding: FindingRecord | null = useMemo(() => {
     if (!activeScan) return null;
@@ -145,6 +170,20 @@ export function TriageWorkbench({ initialScanId }: { initialScanId?: string }) {
   useEffect(() => {
     setConfirmDeleteOpen(false);
   }, [activeScan?.scan_id]);
+
+  // Keep active scan and finding deep-linkable in the URL without triggering navigation.
+  useEffect(() => {
+    if (!activeScan || typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    params.set("scan", activeScan.scan_id);
+    if (selectedFinding?.id) {
+      params.set("finding", selectedFinding.id);
+    } else {
+      params.delete("finding");
+    }
+    const nextUrl = `${window.location.pathname}?${params.toString()}`;
+    window.history.replaceState(null, "", nextUrl);
+  }, [activeScan, selectedFinding?.id]);
 
   // Keyboard navigation across the triage queue (j/k or ArrowDown/ArrowUp).
   useEffect(() => {
@@ -540,6 +579,36 @@ export function TriageWorkbench({ initialScanId }: { initialScanId?: string }) {
                   );
                 },
               )}
+            </div>
+
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Approval status filter">
+              {(["all", "pending", "approved", "deferred"] as FilterApproval[]).map((status) => {
+                const active = approvalFilter === status;
+                const label =
+                  status === "all"
+                    ? "Any review"
+                    : status === "pending"
+                      ? "Pending"
+                      : status === "approved"
+                        ? "Approved"
+                        : "Deferred";
+                return (
+                  <button
+                    key={status}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setApprovalFilter(status)}
+                    className={`ui-tab inline-flex min-h-[26px] items-center gap-1 rounded border px-2 text-[10px] font-medium transition-colors ${
+                      active
+                        ? "border-[#10B981]/50 bg-[#10B981]/15 text-[#6EE7B7]"
+                        : "border-[#27272A] bg-[#0D0D10] text-[#A1A1AA] hover:text-[#FAFAFA]"
+                    }`}
+                  >
+                    <span>{label}</span>
+                    <span className="font-mono-num">{approvalCounts[status]}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 

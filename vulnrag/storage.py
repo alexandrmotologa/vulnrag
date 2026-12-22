@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -154,8 +155,11 @@ def _lexical_score(query_text: str, cve_id: str, pkg: str, title: str, summary: 
     if pkg_low and pkg_low in q:
         score += 2.0
     haystack = f"{cve_low} {pkg_low} {title.lower()} {summary.lower()}"
-    tokens = [t for t in q.replace("-", " ").replace("_", " ").split() if len(t) >= 2]
-    hits = sum(1 for tok in tokens if tok in haystack)
+    tokens = [t for t in re.split(r"[^a-z0-9./]+", q) if len(t) >= 2]
+    hits = 0
+    for tok in tokens:
+        if re.search(rf"(?<![a-z0-9]){re.escape(tok)}(?![a-z0-9])", haystack):
+            hits += 1
     if tokens:
         score += round((hits / len(tokens)) * 1.8, 4)
     return round(score, 4)

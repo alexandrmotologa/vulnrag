@@ -241,6 +241,21 @@ def test_terraform_scenario_and_audit_log() -> None:
     )
     assert rev.status_code == 200
 
+    # Default patch export must NOT emit unverified TODO diffs as applicable hunks
+    scan_id = res.json()["scan_id"]
+    blocked_export = client.get(f"/api/scans/{scan_id}/export?format=patches", headers=headers)
+    assert blocked_export.status_code == 409
+    assert "include_unverified=true" in blocked_export.json()["detail"]
+
+    # Explicit opt-in exports them commented for manual review only
+    commented_export = client.get(
+        f"/api/scans/{scan_id}/export?format=patches&include_unverified=true",
+        headers=headers,
+    )
+    assert commented_export.status_code == 200
+    assert "# MANUAL REVIEW REQUIRED" in commented_export.text
+    assert "\n--- a/" not in commented_export.text
+
     audit = client.get("/api/audit", headers=headers)
     assert audit.status_code == 200
     assert any(e["event_type"] == "scan.ingested" for e in audit.json())

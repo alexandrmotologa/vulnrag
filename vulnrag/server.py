@@ -423,6 +423,7 @@ def trigger_webhook(
 def export_scan(
     scan_id: str,
     format: str = Query(default="json", pattern="^(json|csv|sarif|patches)$"),
+    include_unverified: bool = Query(default=False),
     workspace_id: str = Depends(resolve_workspace),
 ) -> Response:
     detail = store.get_scan(workspace_id, scan_id)
@@ -491,18 +492,33 @@ def export_scan(
         )
 
     if format == "patches":
-        approved_diffs = [
-            f"# {f.cve_id} | {f.package_name} ({f.installed_version} -> {f.fixed_version}) | Approved by: {f.approved_by}\n{f.patch_diff}"
+        verified_diffs = [
+            f"# {f.cve_id} | {f.package_name} ({f.installed_version} -> {f.fixed_version}) | Verified | Approved by: {f.approved_by}\n{f.patch_diff}"
             for f in detail.findings
-            if f.approval_status == "approved" and f.patch_diff
+            if f.approval_status == "approved" and f.patch_diff and f.patch_verified
         ]
-        if not approved_diffs:
+        unverified_diffs = [
+            "# MANUAL REVIEW REQUIRED (unverified automated diff / placeholder)\n"
+            f"# {f.cve_id} | {f.package_name} ({f.installed_version} -> {f.fixed_version}) | Approved by: {f.approved_by}\n"
+            + "\n".join(f"# {line}" if line else "#" for line in f.patch_diff.splitlines())
+            for f in detail.findings
+            if f.approval_status == "approved" and f.patch_diff and not f.patch_verified
+        ]
+        bundle = list(verified_diffs)
+        if include_unverified:
+            bundle.extend(unverified_diffs)
+        if not bundle:
+            if unverified_diffs:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Only unverified manual-review patches are approved. Pass include_unverified=true to export them as commented reference blocks.",
+                )
             raise HTTPException(
                 status_code=409,
                 detail="No human-approved patch diffs are available to export for this scan.",
             )
         return Response(
-            content="\n\n".join(approved_diffs) + "\n",
+            content="\n\n".join(bundle) + "\n",
             media_type="text/x-diff; charset=utf-8",
             headers={"Content-Disposition": f'attachment; filename="vulnrag-{scan_id}-approved.patch"'},
         )

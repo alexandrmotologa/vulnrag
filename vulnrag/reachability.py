@@ -234,23 +234,33 @@ def evaluate_reachability(
             triage_bucket=route_triage_bucket(score, finding.cvss_score, epss, 0.25),
         )
 
-    # 6. Direct manifest dependency without source files or without import evidence
+    # 6. Direct or indirect manifest dependency without import evidence
     if manifest_hits:
-        if ctx.has_source_files:
+        all_indirect = all(h.is_transitive for h in manifest_hits)
+        if all_indirect:
             weight = 0.65
             status: ReachabilityStatus = "possibly_reachable"
+            scope_val: ScopeLevel = "transitive_runtime"
+            reason = (
+                f"Declared as an indirect dependency in {manifest_hits[0].file}:{manifest_hits[0].line} with no direct import in supplied source files."
+            )
+        elif ctx.has_source_files:
+            weight = 0.65
+            status = "possibly_reachable"
+            scope_val = "direct_runtime"
             reason = (
                 f"Declared in {manifest_hits[0].file}:{manifest_hits[0].line}, but no direct import was found in supplied source files."
             )
         else:
             weight = 1.00
             status = "reachable_exposed"
+            scope_val = "direct_runtime"
             reason = (
                 f"Declared as a direct runtime dependency in {manifest_hits[0].file}:{manifest_hits[0].line} (no source files provided to rule out imports)."
             )
         score = compute_priority_score(finding.cvss_score, epss, weight)
         return ReachabilityResult(
-            scope="direct_runtime",
+            scope=scope_val,
             exposure_weight=weight,
             reachability_status=status,
             reachability_reason=reason,

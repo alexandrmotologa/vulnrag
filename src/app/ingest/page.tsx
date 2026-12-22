@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   FileArrowUp,
@@ -40,6 +40,43 @@ const DEFAULT_TRIVY_SAMPLE = `{
   ]
 }`;
 
+function inspectScannerJson(raw: string): { ok: boolean; label: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: false, label: "Paste or drop a Trivy, SARIF 2.1.0, or CycloneDX JSON report." };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Invalid JSON syntax.";
+    return { ok: false, label: `Invalid JSON: ${msg}` };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, label: "Scanner payload root must be a JSON object." };
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (obj.bomFormat === "CycloneDX" || (Array.isArray(obj.vulnerabilities) && "components" in obj)) {
+    const count = Array.isArray(obj.vulnerabilities) ? obj.vulnerabilities.length : 0;
+    return { ok: true, label: `Valid CycloneDX SBOM (${count} ${count === 1 ? "entry" : "entries"})` };
+  }
+  if (Array.isArray(obj.runs) && ("$schema" in obj || String(obj.version || "").startsWith("2."))) {
+    const runs = obj.runs as Array<Record<string, unknown>>;
+    const count = runs.reduce((acc, r) => acc + (Array.isArray(r.results) ? r.results.length : 0), 0);
+    return { ok: true, label: `Valid SARIF 2.1.0 (${count} ${count === 1 ? "result" : "results"})` };
+  }
+  if (Array.isArray(obj.Results) || "SchemaVersion" in obj) {
+    const results = Array.isArray(obj.Results) ? (obj.Results as Array<Record<string, unknown>>) : [];
+    const count = results.reduce(
+      (acc, r) =>
+        acc +
+        (Array.isArray(r.Vulnerabilities) ? r.Vulnerabilities.length : 0) +
+        (Array.isArray(r.Misconfigurations) ? r.Misconfigurations.length : 0),
+      0,
+    );
+    return { ok: true, label: `Valid Trivy JSON (${count} ${count === 1 ? "item" : "items"})` };
+  }
+  return { ok: false, label: "Unrecognized schema. Provide Trivy JSON, SARIF 2.1.0, or CycloneDX SBOM." };
+}
+
 export default function IngestPage() {
   const router = useRouter();
   const [scenarios, setScenarios] = useState<ScenarioMeta[]>([]);
@@ -59,6 +96,8 @@ export default function IngestPage() {
       content: "from fastapi import FastAPI\nfrom starlette.requests import Request\n\napp = FastAPI()\n",
     },
   ]);
+  const [dragScanner, setDragScanner] = useState(false);
+  const [dragManifest, setDragManifest] = useState(false);
   const [busyKey, setBusyKey] = useState("");
   const [error, setError] = useState("");
 
@@ -69,6 +108,18 @@ export default function IngestPage() {
       .catch(() => setScenarios([]))
       .finally(() => setLoadingScenarios(false));
   }, []);
+
+  const payloadCheck = useMemo(() => inspectScannerJson(scannerPayload), [scannerPayload]);
+
+  const duplicatePaths = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const draft of manifests) {
+      const normalized = draft.path.trim().replace(/\\/g, "/").replace(/^\/+/, "");
+      if (!normalized) continue;
+      counts.set(normalized, (counts.get(normalized) ?? 0) + 1);
+    }
+    return [...counts.entries()].filter(([, c]) => c > 1).map(([p]) => p);
+  }, [manifests]);
 
   const handleLoadScenario = async (key: ScenarioMeta["key"]) => {
     setError("");
@@ -93,18 +144,25 @@ export default function IngestPage() {
     setError("");
   };
 
-  const handleManifestFileUpload = async (file: File | undefined) => {
-    if (!file) return;
-    if (file.size > 200_000) {
-      setError("Manifest or source file exceeds 200 KB.");
-      return;
+  const handleManifestFiles = async (fileList: FileList | File[]) => {
+    const incoming = Array.from(fileList);
+    const additions: ManifestDraft[] = [];
+    for (const file of incoming) {
+      if (file.size > 200_000) {
+        setError(`File ${file.name} exceeds 200 KB.`);
+        return;
+      }
+      const text = await file.text();
+      additions.push({
+        id: `m_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        path: file.name,
+        content: text,
+      });
     }
-    const text = await file.text();
-    setManifests((prev) => [
-      ...prev,
-      { id: `m_${Date.now()}`, path: file.name, content: text },
-    ]);
-    setError("");
+    if (additions.length > 0) {
+      setManifests((prev) => [...prev, ...additions]);
+      setError("");
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -114,9 +172,17 @@ export default function IngestPage() {
       setError("Provide a project name with at least 2 characters.");
       return;
     }
+    if (!payloadCheck.ok) {
+      setError(payloadCheck.label);
+      return;
+    }
+    if (duplicatePaths.length > 0) {
+      setError(`Duplicate manifest paths found: ${duplicatePaths.join(", ")}. Rename or remove duplicates first.`);
+      return;
+    }
     const filesMap: Record<string, string> = {};
     for (const draft of manifests) {
-      const p = draft.path.trim();
+      const p = draft.path.trim().replace(/\\/g, "/").replace(/^\/+/, "");
       if (p) filesMap[p] = draft.content;
     }
     setBusyKey("ingest");
@@ -244,10 +310,24 @@ export default function IngestPage() {
           </div>
         </div>
 
-        <div className="space-y-2">
+        <div
+          className={`space-y-2 rounded-md border p-3 transition-colors ${
+            dragScanner ? "border-[#10B981] bg-[#10B981]/10" : "border-transparent p-0"
+          }`}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragScanner(true);
+          }}
+          onDragLeave={() => setDragScanner(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragScanner(false);
+            void handleScannerFileUpload(e.dataTransfer.files?.[0]);
+          }}
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label htmlFor="scanner-payload" className="text-xs font-medium text-[#A1A1AA]">
-              Scanner report JSON (max 2 MB)
+              Scanner report JSON (max 2 MB, drag &amp; drop supported)
             </label>
             <label className="ui-btn !min-h-[30px] !px-2.5 !text-xs cursor-pointer">
               <FileArrowUp size={13} aria-hidden="true" />
@@ -266,16 +346,42 @@ export default function IngestPage() {
             value={scannerPayload}
             onChange={(e) => setScannerPayload(e.target.value)}
             className="ui-textarea font-mono-num text-xs leading-5"
+            aria-invalid={!payloadCheck.ok}
+            aria-describedby="scanner-payload-status"
             required
           />
+          <p
+            id="scanner-payload-status"
+            className={`font-mono-num text-[11px] ${
+              payloadCheck.ok ? "text-[#6EE7B7]" : "text-[#FCA5A5]"
+            }`}
+          >
+            {payloadCheck.label}
+          </p>
         </div>
 
-        <div className="space-y-3 border-t border-[#27272A] pt-4">
+        <div
+          className={`space-y-3 border-t border-[#27272A] pt-4 ${
+            dragManifest ? "rounded-md border border-[#10B981] bg-[#10B981]/5 p-3" : ""
+          }`}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragManifest(true);
+          }}
+          onDragLeave={() => setDragManifest(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragManifest(false);
+            if (e.dataTransfer.files?.length) {
+              void handleManifestFiles(e.dataTransfer.files);
+            }
+          }}
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold text-[#FAFAFA]">Manifests &amp; runtime source files</h2>
               <p className="text-xs text-[#A1A1AA]">
-                Optional context used for AST import checks, dev-only suppression, and grounded unified diff generation.
+                Supports requirements.txt, pyproject.toml, package.json, go.mod, Dockerfile, .tf, .py, .ts, and .go files.
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -284,8 +390,11 @@ export default function IngestPage() {
                 <span>Add File</span>
                 <input
                   type="file"
+                  multiple
                   className="sr-only"
-                  onChange={(e) => void handleManifestFileUpload(e.target.files?.[0])}
+                  onChange={(e) => {
+                    if (e.target.files?.length) void handleManifestFiles(e.target.files);
+                  }}
                 />
               </label>
               <button
@@ -304,6 +413,15 @@ export default function IngestPage() {
             </div>
           </div>
 
+          {duplicatePaths.length > 0 ? (
+            <div
+              role="alert"
+              className="rounded-md border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-3 py-2 text-xs text-[#FCD34D]"
+            >
+              Duplicate manifest path detected: <span className="font-mono-num">{duplicatePaths.join(", ")}</span>. Rename or remove duplicates so files are not overwritten.
+            </div>
+          ) : null}
+
           <div className="space-y-3">
             {manifests.map((item) => (
               <div
@@ -319,7 +437,7 @@ export default function IngestPage() {
                         prev.map((m) => (m.id === item.id ? { ...m, path: e.target.value } : m)),
                       )
                     }
-                    placeholder="e.g. requirements.txt, package.json, Dockerfile, main.tf"
+                    placeholder="e.g. requirements.txt, pyproject.toml, package.json, go.mod, Dockerfile, main.tf"
                     className="ui-input font-mono-num !text-xs"
                     aria-label="Manifest file path"
                   />
@@ -349,7 +467,11 @@ export default function IngestPage() {
         </div>
 
         <div className="flex flex-wrap items-center justify-end gap-3 border-t border-[#27272A] pt-4">
-          <button type="submit" disabled={!!busyKey} className="ui-btn ui-btn-primary">
+          <button
+            type="submit"
+            disabled={!!busyKey || duplicatePaths.length > 0 || !payloadCheck.ok}
+            className="ui-btn ui-btn-primary"
+          >
             {busyKey === "ingest" ? (
               <CircleNotch size={15} className="animate-spin" aria-hidden="true" />
             ) : (

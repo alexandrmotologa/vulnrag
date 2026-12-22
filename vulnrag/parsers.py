@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import re
+import tomllib
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -630,6 +631,13 @@ def _deduplicate_findings(findings: list[RawFinding]) -> list[RawFinding]:
 # --- Static Manifest and Source Import Context ---
 
 
+GO_REQUIRE_SINGLE_RE = re.compile(
+    r"^\s*require\s+([A-Za-z0-9._/\-]+)\s+(v?[^\s/]+)(.*)$", re.MULTILINE
+)
+GO_REQUIRE_BLOCK_RE = re.compile(r"require\s*\(([\s\S]*?)\)", re.MULTILINE)
+GO_REQUIRE_LINE_RE = re.compile(r"^\s*([A-Za-z0-9._/\-]+)\s+(v?[^\s/]+)(.*)$")
+
+
 @dataclass
 class ManifestEntry:
     file: str
@@ -639,6 +647,7 @@ class ManifestEntry:
     ecosystem: str
     version_spec: str
     is_dev: bool = False
+    is_transitive: bool = False
     raw_line: str = ""
 
 
@@ -682,8 +691,12 @@ def build_code_context(files: dict[str, str]) -> WorkspaceCodeContext:
         if "requirements" in basename and basename.endswith(".txt"):
             is_dev_file = "dev" in basename or "test" in basename
             _parse_requirements_file(path, content, is_dev_file, ctx)
+        elif basename == "pyproject.toml":
+            _parse_pyproject_toml_file(path, content, ctx)
         elif basename == "package.json":
             _parse_package_json_file(path, content, ctx)
+        elif basename == "go.mod":
+            _parse_gomod_file(path, content, ctx)
         elif basename == "dockerfile" or basename.startswith("dockerfile.") or basename.endswith(".dockerfile"):
             ctx.dockerfiles.append(_parse_dockerfile_file(path, content))
         elif low.endswith(".tf"):
@@ -724,6 +737,116 @@ def _parse_requirements_file(path: str, content: str, is_dev_file: bool, ctx: Wo
             raw_line=stripped,
         )
         ctx.manifests.setdefault(("pypi", norm), []).append(entry)
+
+
+def _parse_pyproject_toml_file(path: str, content: str, ctx: WorkspaceCodeContext) -> None:
+    try:
+        data = tomllib.loads(content)
+    except tomllib.TOMLDecodeError:
+        return
+    if not isinstance(data, dict):
+        return
+    lines = content.splitlines()
+
+    def _find_line(pkg_name: str) -> int:
+        needle = pkg_name.lower()
+        for idx, line in enumerate(lines, start=1):
+            if needle in line.lower():
+                return idx
+        return 1
+
+    def _record_dep(dep_str: str, is_dev_group: bool) -> None:
+        m = REQ_LINE_RE.match(dep_str.strip())
+        if not m:
+            return
+        pkg = m.group(1)
+        norm = normalize_package_name(pkg, "pypi")
+        spec = (m.group(4) or "").strip()
+        is_dev = is_dev_group or norm in PYTHON_DEV_PACKAGES
+        ctx.manifests.setdefault(("pypi", norm), []).append(
+            ManifestEntry(
+                file=path,
+                line=_find_line(pkg),
+                package_name=pkg,
+                normalized_name=norm,
+                ecosystem="pypi",
+                version_spec=spec,
+                is_dev=is_dev,
+                raw_line=dep_str.strip(),
+            )
+        )
+
+    project = data.get("project")
+    if isinstance(project, dict):
+        for dep in project.get("dependencies") or []:
+            if isinstance(dep, str):
+                _record_dep(dep, False)
+        opt_deps = project.get("optional-dependencies")
+        if isinstance(opt_deps, dict):
+            for group_name, deps in opt_deps.items():
+                is_dev_grp = any(k in str(group_name).lower() for k in ("dev", "test", "lint", "doc", "type"))
+                if isinstance(deps, list):
+                    for dep in deps:
+                        if isinstance(dep, str):
+                            _record_dep(dep, is_dev_grp)
+
+    dep_groups = data.get("dependency-groups")
+    if isinstance(dep_groups, dict):
+        for group_name, deps in dep_groups.items():
+            is_dev_grp = any(k in str(group_name).lower() for k in ("dev", "test", "lint", "doc", "type"))
+            if isinstance(deps, list):
+                for dep in deps:
+                    if isinstance(dep, str):
+                        _record_dep(dep, is_dev_grp)
+
+
+def _parse_gomod_file(path: str, content: str, ctx: WorkspaceCodeContext) -> None:
+    lines = content.splitlines()
+    for m in GO_REQUIRE_SINGLE_RE.finditer(content):
+        mod = m.group(1).strip()
+        ver = m.group(2).strip()
+        tail = m.group(3) or ""
+        lineno = content[: m.start()].count("\n") + 1
+        norm = normalize_package_name(mod, "go")
+        ctx.manifests.setdefault(("go", norm), []).append(
+            ManifestEntry(
+                file=path,
+                line=lineno,
+                package_name=mod,
+                normalized_name=norm,
+                ecosystem="go",
+                version_spec=ver,
+                is_dev=False,
+                is_transitive=("// indirect" in tail.lower()),
+                raw_line=lines[lineno - 1].strip(),
+            )
+        )
+    for block in GO_REQUIRE_BLOCK_RE.finditer(content):
+        base_line = content[: block.start()].count("\n") + 1
+        for offset, raw_line in enumerate(block.group(1).splitlines()):
+            stripped = raw_line.strip()
+            if not stripped or stripped.startswith("//"):
+                continue
+            lm = GO_REQUIRE_LINE_RE.match(raw_line)
+            if not lm:
+                continue
+            mod = lm.group(1).strip()
+            ver = lm.group(2).strip()
+            tail = lm.group(3) or ""
+            norm = normalize_package_name(mod, "go")
+            ctx.manifests.setdefault(("go", norm), []).append(
+                ManifestEntry(
+                    file=path,
+                    line=base_line + offset,
+                    package_name=mod,
+                    normalized_name=norm,
+                    ecosystem="go",
+                    version_spec=ver,
+                    is_dev=False,
+                    is_transitive=("// indirect" in tail.lower()),
+                    raw_line=stripped,
+                )
+            )
 
 
 def _parse_package_json_file(path: str, content: str, ctx: WorkspaceCodeContext) -> None:
